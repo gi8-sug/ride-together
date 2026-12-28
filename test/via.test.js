@@ -39,5 +39,20 @@ test('Google 分享連結：目的地、停靠點', () => {
     { name: 'C', lat: 23.3, lng: 120.3, stops: [{ lat: 23.2, lng: 120.2 }] },
   );
   assert.deepEqual(parseGoogleUrl('https://www.google.com/maps/dir/24.0,120.5/25.0,121.0/'), { name: 'Google 地圖選的地點', lat: 25, lng: 121, stops: [] });
-  assert.equal(parseGoogleUrl('https://www.google.com/maps/search/x'), null);
+  // 目的地是座標，後面還有地圖樣式設定
+  assert.deepEqual(
+    parseGoogleUrl('https://www.google.com/maps/dir/24.0,120.5/25.0179921,121.3002804/@24.35,120.19,9z/am=t/data=!3m1!4b1!4m5!4m4!1m1!4e1!1m0!3e9?entry=tts'),
+    { name: 'Google 地圖選的地點', lat: 25.0179921, lng: 121.3002804, stops: [] },
+  );
+  // 起點用手拖過路線：拖的點也要經過
+  assert.deepEqual(
+    parseGoogleUrl('https://www.google.com/maps/dir/24.0,120.5/B/data=!4m14!4m13!1m5!3m4!1m2!1d120.2!2d24.2!3s0x1:0x1!1m5!1m1!1s0x1:0x2!2m2!1d121.1!2d25.1!3e9').stops,
+    [{ lat: 24.2, lng: 120.2 }],
+  );
+  // 分享單一地點、只有名稱、其他寫法
+  assert.deepEqual(parseGoogleUrl('https://www.google.com/maps/place/A/@24,120,17z/data=!3m1!4b1!4m6!3m5!1s0x1:0x2!8m2!3d24.1!4d120.6!16s'), { name: 'A', lat: 24.1, lng: 120.6, stops: [] });
+  assert.deepEqual(parseGoogleUrl('https://www.google.com/maps/place/A/data=!4m2!3m1!1s0x1:0x2'), { query: 'A' });
+  assert.deepEqual(parseGoogleUrl('https://maps.google.com/?q=24.1,120.6'), { name: 'Google 地圖選的地點', lat: 24.1, lng: 120.6, stops: [] });
+  assert.deepEqual(parseGoogleUrl('https://www.google.com/maps/dir/?api=1&destination=A'), { query: 'A' });
+  assert.equal(parseGoogleUrl('https://www.google.com/maps/@24,120,9z'), null);
 });

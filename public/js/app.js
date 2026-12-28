@@ -376,7 +376,7 @@ $('nav-btn').onclick = () => {
 };
 $('search-form').onsubmit = async (e) => {
   e.preventDefault();
-  const q = $('search-input').value.trim();
+  let q = $('search-input').value.trim();
   if (!q) return;
   $('search-input').blur();
   $('places').replaceChildren();
@@ -386,9 +386,12 @@ $('search-form').onsubmit = async (e) => {
     const place = await openGoogleLink(link).catch(() => null);
     if ($('search-input').value.trim() !== q || !$('search').open) return;
     if (!place) return void ($('search-status').textContent = '讀不到這個連結。改用地點名稱搜尋看看。');
-    $('search').close();
-    const { stops, ...dest } = place;
-    return openPlan(dest, { stops, fromGoogle: true });
+    if (!place.query) {
+      $('search').close();
+      const { stops, ...dest } = place;
+      return openPlan(dest, { stops, fromGoogle: true });
+    }
+    q = $('search-input').value = place.query; // 連結只有名稱：直接幫忙搜尋
   }
   try {
     const places = await searchPlaces(q, myFix);

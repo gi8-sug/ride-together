@@ -81,11 +81,35 @@ async function searchOnTheWay(name, from, to) {
 }
 
 // ── Google 地圖分享連結 ───────────────────────────
-const LINK = /https:\/\/(?:maps\.app\.goo\.gl\/[\w-]+|(?:www\.)?google\.com(?:\.tw)?\/maps[^\s]*)/;
+const LINK = /https:\/\/(?:maps\.app\.goo\.gl\/[\w-]+|(?:www\.|maps\.)?google\.com(?:\.tw)?\/(?:maps)?[^\s]*)/;
 export const googleLink = (text) => text.match(LINK)?.[0] ?? null;
 
+const PICKED = 'Google 地圖選的地點';
+const latLng = (text) => {
+  const m = text?.trim().match(/^(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)$/);
+  return m && { lat: Number(m[1]), lng: Number(m[2]) };
+};
+// 座標有兩種寫法：!3d緯!4d經，或 !1d經!2d緯
+const coordsIn = (data) =>
+  [...data.matchAll(/!3d(-?[\d.]+)!4d(-?[\d.]+)|!1d(-?[\d.]+)!2d(-?[\d.]+)/g)].map((m) =>
+    m[1] ? { lat: Number(m[1]), lng: Number(m[2]) } : { lat: Number(m[4]), lng: Number(m[3]) });
+
+/** 路線資料裡每個地點各一組：!1m<數量> 後面跟著那麼多個欄位 */
+function waypointGroups(data) {
+  const body = data.match(/!4m\d+!4m\d+(!1m.*)/)?.[1];
+  const fields = body?.split('!').slice(1) ?? [];
+  const groups = [];
+  for (let i = 0; i < fields.length; ) {
+    const size = fields[i].match(/^1m(\d+)$/);
+    if (!size) break;
+    groups.push(fields.slice(i + 1, i + 1 + Number(size[1])).map((f) => `!${f}`).join(''));
+    i += 1 + Number(size[1]);
+  }
+  return groups;
+}
+
 /**
- * 完整網址 → { name, lat, lng, stops }，讀不出來回傳 null。
+ * 完整網址 → { name, lat, lng, stops }；只有名稱沒有座標時回傳 { query }；看不懂回傳 null。
  * 連結裡只有起點、停靠點和目的地，沒有寫 Google 走哪條路。
  */
 export function parseGoogleUrl(link) {
@@ -95,22 +119,42 @@ export function parseGoogleUrl(link) {
   } catch {
     return null;
   }
+  const result = (name, at, stops = []) => {
+    const typed = latLng(name);
+    const point = typed ?? at;
+    if (point) return { name: typed || !name ? PICKED : name, ...point, stops };
+    return name ? { query: name } : null;
+  };
+
   const parts = url.pathname.split('/').map((s) => {
     try { return decodeURIComponent(s.replace(/\+/g, ' ')); } catch { return s; }
   });
-  const kind = parts[2];
-  if (kind !== 'dir' && kind !== 'place') return null;
+  const kind = parts[1] === 'maps' ? parts[2] : undefined;
   const data = parts.find((s) => s.startsWith('data=')) ?? '';
-  const names = parts.slice(3).filter((s) => s && !s.startsWith('data=') && !s.startsWith('@'));
-  const coords = [...data.matchAll(/!3d(-?[\d.]+)!4d(-?[\d.]+)|!1d(-?[\d.]+)!2d(-?[\d.]+)/g)].map((m) =>
-    m[1] ? { lat: Number(m[1]), lng: Number(m[2]) } : { lat: Number(m[4]), lng: Number(m[3]) });
-  // 起點如果是「我的位置」或直接寫座標，資料裡就沒有它；否則第一組是起點
-  const startsHere = /^data=!4m\d+!4m\d+(?:!1m0|!1m\d+!4e1)/.test(data);
-  if (kind === 'dir' && !startsHere) coords.shift();
-  const typed = names.at(-1)?.match(/^(-?\d+\.\d+),\s*(-?\d+\.\d+)$/);
-  const dest = coords.pop() ?? (typed && { lat: Number(typed[1]), lng: Number(typed[2]) });
-  if (!dest) return null;
-  return { name: typed || !names.length ? 'Google 地圖選的地點' : names.at(-1), ...dest, stops: kind === 'dir' ? coords : [] };
+  // 地點寫在最前面；從 @地圖位置 或 am=t 這類設定開始就不是了
+  const rest = parts.slice(3);
+  const end = rest.findIndex((s) => s.startsWith('@') || /^\w+=/.test(s));
+  const names = end < 0 ? rest : rest.slice(0, end);
+
+  if (kind === 'dir' && names.some(Boolean)) {
+    while (names.length > 2 && !names.at(-1)) names.pop(); // 網址結尾的斜線
+    const groups = waypointGroups(data);
+    const places = names.map((name, i) => {
+      const dragged = /!3m\d+!1m2!1d-?[\d.]+!2d-?[\d.]+/g; // 用手拖過的路線會多出這種點
+      const group = groups[i] ?? '';
+      return {
+        name,
+        at: latLng(name) ?? coordsIn(group.replace(dragged, ''))[0],
+        after: coordsIn((group.match(dragged) ?? []).join('')),
+      };
+    });
+    const dest = places.pop();
+    const stops = places.flatMap((p, i) => [...(i > 0 && p.at ? [p.at] : []), ...p.after]);
+    return result(dest.name, dest.at, stops);
+  }
+  if (kind === 'place' || kind === 'search') return result(names[0], kind === 'place' ? coordsIn(data).at(-1) : null);
+  const params = url.searchParams;
+  return result(params.get('destination') ?? params.get('daddr') ?? params.get('query') ?? params.get('q'));
 }
 
 export async function openGoogleLink(link) {
