@@ -278,9 +278,18 @@ function project(lat, lng, a, b) {
 export const speakDistance = (m) =>
   m >= 1000 ? `${(m / 1000).toFixed(1).replace('.0', '')} 公里` : `${Math.max(50, Math.round(m / 50) * 50)} 公尺`;
 
+// 用實際車速修正剩餘時間
+const PACE_STEP_M = 100; // 每前進這麼多比較一次
+const PACE_BREAK_S = 120; // 比預期多花這麼久＝停下來休息，不算進車速
+const PACE_MEMORY_S = 3600; // 大約只看最近一小時
+export const newPace = () => ({ actual: 600, planned: 600, learned: 0 });
+
 export class Navigator {
-  constructor(route) {
+  /** pace：重新規劃時傳入上一段的，已經學到的車速才不會歸零 */
+  constructor(route, pace = newPace()) {
     this.route = route;
+    this.pace = pace;
+    this.mark = null; // 上次比較車速的 { pos, t }
     this.pos = 0; // 沿路線走了多遠
     this.stage = 0; // 目前這個路口已播報到第幾階段
     this.step = 0;
@@ -312,9 +321,11 @@ export class Navigator {
     const { off, pos } = this.#snap(lat, lng);
     if (off > Math.max(OFF_ROUTE_M, acc * 1.5)) {
       this.offSince ??= t;
+      this.mark = null;
     } else {
       this.offSince = null;
       this.pos = pos;
+      this.#learnPace(t);
     }
 
     const next = route.steps.findIndex((s) => s.at > this.pos + 5);
@@ -349,12 +360,36 @@ export class Navigator {
     return { step, dist, left, secs: this.#secsLeft(), arrived, offRoute, say };
   }
 
-  #secsLeft() {
+  #learnPace(t) {
+    const { mark, pace } = this;
+    if (!mark || this.pos < mark.pos - 50) return void (this.mark = { pos: this.pos, t });
+    const moved = this.pos - mark.pos;
+    if (moved < PACE_STEP_M) return;
+    this.mark = { pos: this.pos, t };
+    const actual = (t - mark.t) / 1000;
+    const planned = this.#plannedAt(this.pos) - this.#plannedAt(mark.pos);
+    // 休息過、或定位突然跳很遠，這一段不準
+    if (actual > planned + PACE_BREAK_S || moved / actual > 45) return;
+    const keep = Math.exp(-planned / PACE_MEMORY_S);
+    pace.actual = pace.actual * keep + actual;
+    pace.planned = pace.planned * keep + planned;
+    pace.learned += planned;
+  }
+
+  /** 照路線服務的估計，騎到 pos 要花幾秒 */
+  #plannedAt(pos) {
     const { times, secs } = this.route;
-    const i = times.findIndex(([d]) => d > this.pos);
-    if (i <= 0) return i === 0 ? secs : 0;
+    const i = times.findIndex(([d]) => d > pos);
+    if (i <= 0) return i === 0 ? 0 : secs;
     const [[d0, t0], [d1, t1]] = [times[i - 1], times[i]];
-    return secs - (t0 + ((this.pos - d0) / (d1 - d0)) * (t1 - t0));
+    return t0 + ((pos - d0) / (d1 - d0)) * (t1 - t0);
+  }
+
+  /** 剩餘秒數；路還很長又還沒騎出車速時回傳 null */
+  #secsLeft() {
+    const left = this.route.secs - this.#plannedAt(this.pos);
+    if (left > 1800 && this.pace.learned < 300) return null;
+    return (left * this.pace.actual) / this.pace.planned;
   }
 }
 

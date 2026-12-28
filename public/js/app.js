@@ -501,19 +501,18 @@ function drawPlan(fit = false) {
   $('plan-routes').replaceChildren(
     ...routes.map((r, i) => {
       const btn = document.createElement('button');
-      const [swatch, road, right, far] = ['i', 'b', 'span', 'small'].map((t) => document.createElement(t));
+      const [swatch, road, far] = ['i', 'b', 'span'].map((t) => document.createElement(t));
       btn.style.setProperty('--c', r.color);
       road.textContent = (r.custom ? '你填的：' : '') + (r.roads.join('、') || `走法 ${i + 1}`);
       far.textContent = formatDistance(r.length);
-      right.append(`約 ${formatDuration(r.secs)}`, far);
-      btn.append(swatch, road, right);
+      btn.append(swatch, road, far);
       btn.setAttribute('aria-pressed', i === selected);
       btn.onclick = () => selectRoute(i);
       return btn;
     }),
   );
   $('plan-hint').textContent = routes.length > 1
-    ? 'App 不知道路況，時間是粗估。先看 Google 哪條最快，回來點形狀一樣的那條。' : '';
+    ? 'App 不知道路況。先看 Google 哪條最快，回來點形狀一樣的那條。' : '';
   map.showRoutes(routes, selected, dest, fit);
 }
 function closePlan() {
@@ -532,8 +531,8 @@ $('plan-start').onclick = () => {
   map.followClose();
 };
 
-function startTrip(dest, route) {
-  trip = { dest, nav: new Navigator(route), replanAt: 0 };
+function startTrip(dest, route, pace) {
+  trip = { dest, nav: new Navigator(route, pace), replanAt: 0 };
   map.showRoutes([route], 0, dest);
   $('nav-btn').classList.add('is-on');
   if (myFix) guide(myFix);
@@ -566,8 +565,9 @@ function guide(fix) {
   setGuideIcon(g.step.icon);
   $('guide-dist').textContent = formatDistance(g.dist);
   $('guide-text').textContent = g.step.text;
-  const eta = new Date(Date.now() + g.secs * 1000).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false });
-  $('guide-left').textContent = `還有 ${formatDistance(g.left)}，約 ${formatDuration(g.secs)}，${eta} 到`;
+  const eta = () => new Date(Date.now() + g.secs * 1000).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false });
+  $('guide-left').textContent = `還有 ${formatDistance(g.left)}，`
+    + (g.secs === null ? '騎一段後估算時間' : `約 ${formatDuration(g.secs)}，${eta()} 到`);
   if (g.offRoute) replan(fix);
 }
 async function replan(fix) {
@@ -587,7 +587,7 @@ async function replan(fix) {
     if (trip !== mine) return;
     route.vias ??= vias;
     const { replanAt } = mine;
-    startTrip(mine.dest, route);
+    startTrip(mine.dest, route, mine.nav.pace);
     trip.replanAt = replanAt;
   } catch { /* 沒訊號：10 秒後再試 */ }
 }

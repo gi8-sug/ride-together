@@ -218,3 +218,25 @@ test('途經點太多時平均取 8 個，不超過服務上限', async (t) => {
   await planRoutes(A, B, { vias: Array.from({ length: 14 }, (_, i) => ({ lat: 24 + i / 1000, lng: 121 })) });
   assert.equal(asked[0].locations.length, 10);
 });
+
+test('剩餘時間照實際車速修正：騎得快就變短，休息不算，重新規劃後保留', () => {
+  // 100 公里直線，路線服務估 10,000 秒（時速 36）
+  const points = Array.from({ length: 1001 }, (_, i) => [23 + i * 0.0009, 121]);
+  const cum = points.map((_, i) => i * 100);
+  const route = { points, cum, steps: [{ at: 100_000, icon: 'arrive', text: '抵達目的地' }], times: [[0, 0], [100_000, 10_000]], length: 100_000, secs: 10_000 };
+  const nav = new Navigator(route);
+  let t = 0;
+  let last;
+  const ride = (from, to, secsPer100m) => {
+    for (let i = from; i <= to; i++) last = nav.update({ lat: points[i][0], lng: 121, spd: 50, acc: 5, t: (t += secsPer100m * 1000) });
+    return last.secs;
+  };
+  assert.equal(ride(0, 5, 8), null); // 剛出發還不知道車速
+  const fast = ride(6, 400, 8); // 時速 45：剩 60 公里應該接近 4800 秒，而不是 6000 秒
+  assert.ok(fast > 4700 && fast < 5200, String(fast));
+  t += 30 * 60_000; // 休息半小時
+  assert.ok(Math.abs(ride(400, 402, 8) - fast) < 60);
+  assert.ok(ride(403, 700, 14) > 3000); // 後段變慢（時速 26），剩 30 公里原估 3000 秒
+  const again = new Navigator(route, nav.pace);
+  assert.notEqual(again.update({ lat: 23, lng: 121, spd: 50, acc: 5, t }).secs, null);
+});
