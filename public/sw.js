@@ -1,8 +1,8 @@
 // 有網路就拿最新版；沒訊號時用上次存下來的，測速提醒在山區也能用
-const CACHE = 'ride-v1';
+const CACHE = 'ride-v2';
 const SHELL = [
   '/', '/style.css', '/js/app.js', '/js/geo.js', '/js/radar.js', '/js/codec.js', '/js/voice.js', '/js/net.js',
-  '/js/map.js', '/js/worklet.js', '/vendor/leaflet.js', '/vendor/leaflet.css', '/vendor/barlow-600.woff2',
+  '/js/map.js', '/js/nav.js', '/js/places.js', '/js/worklet.js', '/vendor/leaflet.js', '/vendor/leaflet.css', '/vendor/barlow-600.woff2',
   '/vendor/barlow-700.woff2', '/api/cameras', '/api/config',
 ];
 

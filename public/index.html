@@ -22,6 +22,14 @@
   <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
   <symbol id="i-me" viewBox="0 0 24 24"><path d="M12 3l7 17-7-4-7 4z"/></symbol>
   <symbol id="i-all" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><circle cx="9.500" cy="12" r="1.500"/><circle cx="15" cy="12" r="1.500"/></symbol>
+  <symbol id="i-nav" viewBox="0 0 24 24"><path d="M6 21V11a4 4 0 0 1 4-4h9M15 3l4 4-4 4"/></symbol>
+  <symbol id="t-straight" viewBox="0 0 24 24"><path d="M12 21V4M6 10l6-6 6 6"/></symbol>
+  <symbol id="t-slight" viewBox="0 0 24 24"><path d="M9 21v-7l8-8M10 5h8v8"/></symbol>
+  <symbol id="t-turn" viewBox="0 0 24 24"><path d="M6 21V12a3 3 0 0 1 3-3h11M15 4l5 5-5 5"/></symbol>
+  <symbol id="t-sharp" viewBox="0 0 24 24"><path d="M7 21V5l10 10M18 8v8h-8"/></symbol>
+  <symbol id="t-uturn" viewBox="0 0 24 24"><path d="M6 21V9a5 5 0 0 1 10 0v8M11 13l5 5 5-5"/></symbol>
+  <symbol id="t-roundabout" viewBox="0 0 24 24"><circle cx="12" cy="10" r="5"/><path d="M12 21v-6M17 7l4-3M21 8V4h-4"/></symbol>
+  <symbol id="t-arrive" viewBox="0 0 24 24"><path d="M12 21s7-6.500 7-12A7 7 0 0 0 5 9c0 5.500 7 12 7 12z"/><circle cx="12" cy="9" r="2.500"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
 </svg>
 
@@ -65,6 +73,11 @@
       <div><b id="alert-title"></b><small id="alert-desc"></small></div>
       <span id="alert-dist" class="figure"></span>
     </div>
+    <div id="guide" hidden>
+      <svg id="guide-icon"></svg>
+      <div><span id="guide-dist" class="figure"></span><b id="guide-text"></b><small id="guide-left"></small></div>
+      <button id="guide-stop">結束</button>
+    </div>
     <ul id="riders"></ul>
   </header>
 
@@ -75,14 +88,23 @@
     <button class="icon-btn" id="follow-me" aria-label="回到我的位置"><svg><use href="#i-me"/></svg></button>
   </div>
 
+  <section id="plan" aria-label="路線" hidden>
+    <div class="sheet-head"><h2 id="plan-name"></h2><button class="icon-btn" id="plan-close" aria-label="取消"><svg><use href="#i-close"/></svg></button></div>
+    <p id="plan-status" role="status"></p>
+    <div id="plan-routes"></div>
+    <p class="fine">機車路線，已避開國道和快速道路。禁行機車與兩段式左轉請依現場標誌。</p>
+    <button class="btn primary" id="plan-start">開始導航</button>
+    <a class="btn" id="plan-google" target="_blank" rel="noopener">改用 Google 地圖導航</a>
+  </section>
+
   <footer id="hud">
     <div class="speed" id="speed-box">
       <span class="figure" id="speed">--</span>
       <small>km/h</small>
     </div>
-    <button id="limit-btn" class="limit-sign" aria-label="設定速限提醒"></button>
+    <button id="nav-btn" class="hud-btn"><svg><use href="#i-nav"/></svg><span>導航</span></button>
     <button id="mic" aria-pressed="false"><svg><use href="#i-mic"/></svg><span id="mic-label">開麥克風</span></button>
-    <button id="chat-btn" aria-label="訊息"><svg><use href="#i-chat"/></svg><span>訊息</span><b id="unread" hidden></b></button>
+    <button id="chat-btn" class="hud-btn" aria-label="訊息"><svg><use href="#i-chat"/></svg><span>訊息</span><b id="unread" hidden></b></button>
   </footer>
 </div>
 
@@ -96,20 +118,27 @@
   </form>
 </dialog>
 
+<dialog id="search">
+  <div class="sheet-head"><h2>要去哪裡？</h2><button class="icon-btn" data-close aria-label="關閉"><svg><use href="#i-close"/></svg></button></div>
+  <form id="search-form" class="row" autocomplete="off">
+    <input id="search-input" enterkeyhint="search" placeholder="地點、店名或路名" aria-label="地點、店名或路名">
+    <button class="btn primary">搜尋</button>
+  </form>
+  <p id="search-status" class="fine" role="status"></p>
+  <ul id="places"></ul>
+</dialog>
+
 <dialog id="rider">
   <div class="sheet-head"><h2 id="rider-name"></h2><button class="icon-btn" data-close aria-label="關閉"><svg><use href="#i-close"/></svg></button></div>
   <dl id="rider-info"></dl>
   <button class="btn primary" id="rider-focus">在地圖上看</button>
-  <a class="btn" id="rider-nav" target="_blank" rel="noopener">用 Google 地圖導航過去</a>
-  <p class="fine">切到 Google 地圖時，這個畫面會暫停：朋友會看到你停在原地，語音也可能中斷。切回來就恢復。</p>
+  <button class="btn" id="rider-route">導航過去</button>
 </dialog>
 
 <dialog id="settings">
   <div class="sheet-head"><h2>設定</h2><button class="icon-btn" data-close aria-label="關閉"><svg><use href="#i-close"/></svg></button></div>
-  <fieldset><legend>速限提醒</legend><div id="limit-options" class="options"></div>
-    <p class="fine">自己設定的上限，全程有效。靠近測速點時，會自動改用較低的那個速限。</p></fieldset>
-  <fieldset><legend>超過多少才提醒</legend><div id="tolerance-options" class="options"></div></fieldset>
-  <label class="switch"><input type="checkbox" id="set-voice"> 語音播報測速與超速</label>
+  <fieldset><legend>接近測速點時，超過速限多少才警告</legend><div id="tolerance-options" class="options"></div></fieldset>
+  <label class="switch"><input type="checkbox" id="set-voice"> 語音播報測速、超速與導航</label>
   <label class="switch"><input type="checkbox" id="set-read"> 唸出朋友傳來的訊息</label>
   <p class="fine" id="data-info"></p>
   <button class="btn danger" id="leave">離開車隊</button>

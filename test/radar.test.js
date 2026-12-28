@@ -26,9 +26,11 @@ test('接近測速點只播報一次，通過後解除', () => {
   assert.equal(steps.at(-1).camera, null);
 });
 
-test('越快越早提醒', () => {
-  const ev = eventsOf(rideNorth(new Radar({ points: [cam()] }), { kmh: 100 }), 'camera');
-  assert.ok(ev[0].dist > 750);
+test('不管車速多少，都在 300 公尺內才提醒', () => {
+  for (const kmh of [30, 70, 100]) {
+    const ev = eventsOf(rideNorth(new Radar({ points: [cam()] }), { kmh }), 'camera');
+    assert.ok(ev[0].dist <= 300 && ev[0].dist > 300 - kmh / 3.6, `${kmh} km/h 在 ${ev[0].dist} 公尺`);
+  }
 });
 
 test('拍對向車道的不提醒，同向的要提醒', () => {
@@ -57,19 +59,16 @@ test('停紅燈時保留提醒，不重複播報', () => {
   assert.equal(at(-100, 40, 0, 100_000).events.length, 0);
 });
 
-test('超速：自訂速限、容許值、重複間隔', () => {
-  const run = (kmh, opts) => eventsOf(rideNorth(new Radar(), { kmh, opts, startM: 1000, endM: 0 }), 'over').length;
-  assert.equal(run(64, { manualLimit: 60, tolerance: 5 }), 0);
-  assert.equal(run(60, { manualLimit: 60 }), 0);
-  assert.equal(run(90, {}), 0);
-  const n = run(72, { manualLimit: 60, tolerance: 5 }); // 50 秒，每 8 秒一次
-  assert.ok(n >= 6 && n <= 7, `${n} 次`);
-});
-
-test('測速點速限比自訂低時，以測速點為準', () => {
-  const steps = rideNorth(new Radar({ points: [cam({ limit: 40 })] }), { kmh: 55, opts: { manualLimit: 70 } });
-  assert.ok(eventsOf(steps, 'over').every((e) => e.limit === 40));
-  assert.ok(eventsOf(steps, 'over').length > 0);
+test('超速：只在測速點前判斷，有容許值與重複間隔', () => {
+  const run = (kmh, tolerance, limit = 60) =>
+    eventsOf(rideNorth(new Radar({ points: [cam({ limit })] }), { kmh, opts: { tolerance } }), 'over');
+  assert.equal(run(64, 5).length, 0);
+  assert.equal(run(60, 0).length, 0);
+  assert.equal(run(90, 0, 0).length, 0); // 沒有速限資料
+  const ev = run(72, 5); // 300 公尺約 15 秒，每 8 秒一次
+  assert.equal(ev.length, 2);
+  assert.ok(ev.every((e) => e.limit === 60 && e.m >= -300 && e.m <= 0));
+  assert.equal(eventsOf(rideNorth(new Radar(), { kmh: 120 }), 'over').length, 0);
 });
 
 test('區間測速：計算平均車速並在終點結束', () => {

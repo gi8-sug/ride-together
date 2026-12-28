@@ -57,6 +57,9 @@ export class RideMap extends EventTarget {
     node.addEventListener('wheel', free, { capture: true, passive: true });
     node.addEventListener('touchstart', (e) => e.touches.length > 1 && free(), { capture: true, passive: true });
     this.map.on('moveend', () => this.#drawCameras());
+    this.routeLayer = L.layerGroup().addTo(this.map);
+    // 手機長按、電腦按右鍵：選地圖上的點
+    this.map.on('contextmenu', ({ latlng }) => this.dispatchEvent(new CustomEvent('pick', { detail: latlng })));
     new ResizeObserver(() => this.map.invalidateSize()).observe(node);
   }
 
@@ -133,6 +136,35 @@ export class RideMap extends EventTarget {
   removeRider(id) {
     this.riders.get(id)?.remove();
     this.riders.delete(id);
+  }
+
+  /** routes[0] 之外的是替代路線；fit：把整條路線放進畫面 */
+  showRoutes(routes, selected, dest, fit) {
+    this.routeLayer.clearLayers();
+    const line = (r, color, weight) =>
+      L.polyline(r.points, { color, weight, opacity: 1, interactive: false }).addTo(this.routeLayer);
+    routes.forEach((r, i) => i !== selected && line(r, '#8a97a3', 6));
+    if (routes[selected]) {
+      line(routes[selected], '#fff', 11);
+      line(routes[selected], '#1a6fd4', 7);
+    }
+    if (dest) {
+      L.marker([dest.lat, dest.lng], {
+        icon: L.divIcon({ html: el('div', 'pin'), className: '', iconSize: [34, 34], iconAnchor: [17, 40] }),
+        interactive: false, keyboard: false,
+      }).addTo(this.routeLayer);
+    }
+    if (fit && routes.length) {
+      this.setFollow('free');
+      this.map.fitBounds(L.latLngBounds(routes.flatMap((r) => r.points)), {
+        paddingTopLeft: [40, Math.min(this.topInset() + 25, this.map.getSize().y * 0.45)], paddingBottomRight: [70, 30],
+      });
+    }
+  }
+
+  followClose() {
+    this.setFollow('me');
+    if (this.map.getZoom() < 16) this.setFollow('me');
   }
 
   setCameras(list) {

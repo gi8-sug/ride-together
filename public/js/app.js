@@ -3,6 +3,8 @@ import { CAMERA_LABELS, Radar } from './radar.js';
 import { RideMap, colorOf, initialOf } from './map.js';
 import { Net } from './net.js';
 import { Voice } from './voice.js';
+import { Navigator, formatDuration, planRoutes } from './nav.js';
+import { searchPlaces } from './places.js';
 
 const $ = (id) => document.getElementById(id);
 const STALE_MS = 30_000;
@@ -22,7 +24,7 @@ const store = {
     try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* 無痕模式 */ }
   },
 };
-const settings = { limit: 0, tolerance: 5, voice: true, read: true, ...store.get('settings') };
+const settings = { tolerance: 5, voice: true, read: true, ...store.get('settings') };
 const saveSettings = () => store.set('settings', settings);
 let key = store.get('key');
 if (!key) {
@@ -51,9 +53,12 @@ const camerasLoaded = fetch('/api/cameras')
   .finally(() => ($('data-info').textContent = cameraInfo));
 
 // ── 說話 ──────────────────────────────────────────
-function speak(text, urgent = false) {
+let readingChat = false;
+/** 測速和導航優先：會打斷正在唸的朋友訊息，但彼此不會互相打斷 */
+function speak(text, isChat = false) {
   if (!('speechSynthesis' in window)) return;
-  if (urgent) speechSynthesis.cancel();
+  if (!isChat && readingChat) speechSynthesis.cancel();
+  readingChat = isChat;
   const u = new SpeechSynthesisUtterance(text);
   u.lang = 'zh-TW';
   u.rate = 1.1;
@@ -174,6 +179,8 @@ async function onWelcome(msg) {
 }
 
 function showHome() {
+  endTrip();
+  closePlan();
   stopGps();
   voice.stopMic();
   wakeLock?.release().catch(() => {});
@@ -198,6 +205,7 @@ async function initMap() {
     $('follow-all').classList.toggle('is-on', map.follow === 'all');
   };
   map.addEventListener('follow', showFollow);
+  map.addEventListener('pick', ({ detail }) => openPlan({ name: '地圖上選的點', lat: detail.lat, lng: detail.lng }));
   map.addEventListener('rider', ({ detail }) => openRider(detail));
   showFollow();
   camerasLoaded.then(() => map.setCameras(radar.cameras));
@@ -322,17 +330,185 @@ function fillRider() {
       return div;
     }),
   );
-  $('rider-focus').hidden = $('rider-nav').hidden = !m.loc;
-  if (m.loc) {
-    $('rider-nav').href =
-      `https://www.google.com/maps/dir/?api=1&destination=${m.loc.lat},${m.loc.lng}&travelmode=two-wheeler`;
-  }
+  $('rider-focus').hidden = $('rider-route').hidden = !m.loc;
 }
 $('rider-focus').onclick = () => {
   const { loc } = members.get(openId);
   $('rider').close();
   map.focus([loc.lat, loc.lng]);
 };
+
+$('rider-route').onclick = () => {
+  const { loc, name } = members.get(openId);
+  $('rider').close();
+  openPlan({ name: `${name}的位置`, lat: loc.lat, lng: loc.lng });
+};
+
+// ── 導航 ──────────────────────────────────────────
+let plan = null; // 正在選路線 { dest, routes, selected }
+let trip = null; // 正在導航 { dest, nav, replanAt }
+
+const placeButton = (place) => {
+  const li = document.createElement('li');
+  const btn = document.createElement('button');
+  const [name, area, far] = ['b', 'small', 'small'].map((t) => document.createElement(t));
+  name.textContent = place.name;
+  area.textContent = place.area;
+  far.textContent = myFix ? formatDistance(distance(myFix.lat, myFix.lng, place.lat, place.lng)) : '';
+  btn.append(name, area, far);
+  btn.onclick = () => {
+    $('search').close();
+    const recent = store.get('recent', []).filter((r) => r.name !== place.name || r.area !== place.area);
+    store.set('recent', [place, ...recent].slice(0, 5));
+    openPlan(place);
+  };
+  li.append(btn);
+  return li;
+};
+$('nav-btn').onclick = () => {
+  $('search-input').value = '';
+  const recent = store.get('recent', []);
+  $('search-status').textContent = recent.length ? '最近去過，或在地圖上長按選一個點' : '也可以在地圖上長按，直接選一個點';
+  $('places').replaceChildren(...recent.map(placeButton));
+  $('search').showModal();
+  $('search-input').focus();
+};
+$('search-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const q = $('search-input').value.trim();
+  if (!q) return;
+  $('search-input').blur();
+  $('places').replaceChildren();
+  $('search-status').textContent = '搜尋中…';
+  try {
+    const places = await searchPlaces(q, myFix);
+    if ($('search-input').value.trim() !== q) return;
+    $('places').replaceChildren(...places.map(placeButton));
+    $('search-status').textContent = places.length ? '' : '找不到這個地點。換個說法，或關掉後在地圖上長按選點。';
+  } catch {
+    $('search-status').textContent = '搜尋失敗，確認有網路後再試一次。';
+  }
+};
+
+async function openPlan(dest) {
+  endTrip();
+  plan = { dest, routes: [], selected: 0 };
+  $('plan').hidden = false;
+  $('plan-name').textContent = dest.name;
+  $('plan-google').href =
+    `https://www.google.com/maps/dir/?api=1&destination=${dest.lat},${dest.lng}&travelmode=two-wheeler`;
+  await loadPlan();
+}
+async function loadPlan() {
+  const mine = plan;
+  if (!mine) return;
+  mine.routes = [];
+  drawPlan();
+  if (!myFix) return void ($('plan-status').textContent = '還沒有你的位置，等收到 GPS 後再試一次。');
+  $('plan-status').textContent = '規劃路線中…';
+  try {
+    const routes = await planRoutes(myFix, mine.dest);
+    if (plan !== mine) return;
+    Object.assign(mine, { routes, selected: 0 });
+    $('plan-status').textContent = '';
+    drawPlan(true);
+  } catch (e) {
+    if (plan !== mine) return;
+    $('plan-status').textContent =
+      {
+        no_route: '找不到可以騎過去的路線。',
+        no_legal_route: '找不到能避開國道和快速道路的路線。可以改用 Google 地圖看看。',
+      }[e.message] ?? '路線規劃失敗，確認有網路後再試一次。';
+  }
+}
+function drawPlan(fit = false) {
+  const { dest, routes, selected } = plan;
+  $('plan-start').disabled = !routes.length;
+  $('plan-routes').replaceChildren(
+    ...routes.map((r, i) => {
+      const btn = document.createElement('button');
+      const [time, far] = ['b', 'small'].map((t) => document.createElement(t));
+      time.textContent = formatDuration(r.secs);
+      far.textContent = formatDistance(r.length);
+      btn.append(time, far);
+      btn.setAttribute('aria-pressed', i === selected);
+      btn.onclick = () => {
+        plan.selected = i;
+        drawPlan();
+      };
+      return btn;
+    }),
+  );
+  map.showRoutes(routes, selected, dest, fit);
+}
+function closePlan() {
+  plan = null;
+  $('plan').hidden = true;
+  if (!trip) map?.showRoutes([], 0);
+}
+$('plan-close').onclick = () => {
+  closePlan();
+  map.setFollow('me');
+};
+$('plan-start').onclick = () => {
+  const { dest, routes, selected } = plan;
+  startTrip(dest, routes[selected]);
+  closePlan();
+  map.followClose();
+};
+
+function startTrip(dest, route) {
+  trip = { dest, nav: new Navigator(route), replanAt: 0 };
+  map.showRoutes([route], 0, dest);
+  $('nav-btn').classList.add('is-on');
+  if (myFix) guide(myFix);
+}
+function endTrip() {
+  if (!trip) return;
+  trip = null;
+  $('guide').hidden = true;
+  $('nav-btn').classList.remove('is-on');
+  map?.showRoutes([], 0);
+}
+$('guide-stop').onclick = endTrip;
+
+const ICONS = { left: 'turn', right: 'turn' };
+function setGuideIcon(icon) {
+  const [kind] = icon.split('-');
+  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  use.setAttribute('href', `#t-${ICONS[kind] ?? kind}`);
+  $('guide-icon').replaceChildren(use);
+  $('guide-icon').classList.toggle('flip', icon.endsWith('left'));
+}
+function guide(fix) {
+  const g = trip.nav.update(fix);
+  if (settings.voice) g.say.forEach((text) => speak(text));
+  if (g.arrived) {
+    toast(`到了：${trip.dest.name}`, 8000);
+    return endTrip();
+  }
+  $('guide').hidden = false;
+  setGuideIcon(g.step.icon);
+  $('guide-dist').textContent = formatDistance(g.dist);
+  $('guide-text').textContent = g.step.text;
+  const eta = new Date(Date.now() + g.secs * 1000).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false });
+  $('guide-left').textContent = `還有 ${formatDistance(g.left)}，約 ${formatDuration(g.secs)}，${eta} 到`;
+  if (g.offRoute) replan(fix);
+}
+async function replan(fix) {
+  const mine = trip;
+  $('guide-dist').textContent = '';
+  $('guide-text').textContent = '偏離路線，重新規劃中';
+  if (Date.now() < mine.replanAt) return;
+  mine.replanAt = Date.now() + 10_000;
+  try {
+    const [route] = await planRoutes(fix, mine.dest, { alternates: 0 });
+    if (trip !== mine) return;
+    const { replanAt } = mine;
+    startTrip(mine.dest, route);
+    trip.replanAt = replanAt;
+  } catch { /* 沒訊號：10 秒後再試 */ }
+}
 
 // ── 定位與測速 ────────────────────────────────────
 let watchId = null;
@@ -384,7 +560,8 @@ function onPosition({ coords, timestamp }) {
   myFix = fix;
   if (Date.now() - lastSent >= 950) sendFix();
   $('speed').textContent = Math.round(fix.spd);
-  if (usable) showRadar(radar.update(fix, { manualLimit: settings.limit, tolerance: settings.tolerance }));
+  if (usable) showRadar(radar.update(fix, { tolerance: settings.tolerance }));
+  if (usable && trip) guide(fix);
   const me = members.get(myId);
   if (me) drawRider(me);
   renderSoon();
@@ -445,7 +622,7 @@ function showRadar({ camera, section, limit, over, events }) {
       navigator.vibrate?.([200, 100, 200]);
       text = e.average ? '平均車速過快，請減速' : `超速了，速限 ${limit}`;
     }
-    if (settings.voice) speak(text, e.type !== 'over');
+    if (settings.voice) speak(text);
   }
 }
 
@@ -465,7 +642,7 @@ function appendMessage(m) {
 function onChat(m) {
   appendMessage(m);
   if (m.id === myId) return;
-  if (settings.read) speak(`${m.name}說，${m.text}`);
+  if (settings.read) speak(`${m.name}說，${m.text}`, true);
   if ($('chat').open) return;
   $('unread').textContent = ++unread;
   $('unread').hidden = false;
@@ -549,19 +726,12 @@ function options(node, values, prop, label) {
       settings[prop] = v;
       saveSettings();
       draw();
-      drawLimit();
     };
     node.append(b);
   }
   draw();
 }
-function drawLimit() {
-  setSign($('limit-btn'), settings.limit || '設速限');
-  $('limit-btn').classList.toggle('is-off', !settings.limit);
-}
-options($('limit-options'), [0, 40, 50, 60, 70, 80, 90, 100, 110], 'limit', (v) => v || '關閉');
-options($('tolerance-options'), [0, 5, 10], 'tolerance', (v) => (v ? `+${v}` : '一超過就提醒'));
-drawLimit();
+options($('tolerance-options'), [0, 5, 10], 'tolerance', (v) => (v ? `+${v}` : '一超過就警告'));
 for (const [id, prop] of [['set-voice', 'voice'], ['set-read', 'read']]) {
   $(id).checked = settings[prop];
   $(id).onchange = () => {
@@ -569,7 +739,7 @@ for (const [id, prop] of [['set-voice', 'voice'], ['set-read', 'read']]) {
     saveSettings();
   };
 }
-$('settings-btn').onclick = $('limit-btn').onclick = () => $('settings').showModal();
+$('settings-btn').onclick = () => $('settings').showModal();
 $('leave').onclick = () => {
   net.leave();
   showHome();

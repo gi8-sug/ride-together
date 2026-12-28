@@ -9,8 +9,7 @@ export const CAMERA_LABELS = ['固定測速', '闖紅燈照相', '科技執法',
 
 const cellKey = (lat, lng) => `${Math.floor(lat / CELL)},${Math.floor(lng / CELL)}`;
 
-/** 騎越快，越早提醒 */
-export const alertDistance = (kmh) => (kmh < 60 ? 300 : kmh < 90 ? 500 : 800);
+const ALERT_M = 300;
 
 export class Radar {
   constructor({ points = [], sections = [] } = {}) {
@@ -54,14 +53,14 @@ export class Radar {
 
   /**
    * fix: { lat, lng, spd 公里/時, hdg 度|null, t 毫秒 }
-   * opts: { manualLimit 自訂速限|0, tolerance 超過幾公里才提醒 }
+   * opts: { tolerance 超過幾公里才提醒 }
    */
-  update(fix, { manualLimit = 0, tolerance = 0 } = {}) {
+  update(fix, { tolerance = 0 } = {}) {
     const events = [];
     const camera = this.#updateCamera(fix, events);
     const section = this.#updateSection(fix, events);
 
-    const limits = [camera?.limit, section?.limit, manualLimit].filter((v) => v > 0);
+    const limits = [camera?.limit, section?.limit].filter((v) => v > 0);
     const limit = limits.length ? Math.min(...limits) : 0;
     const over = limit > 0 && fix.spd > limit + tolerance;
     const avgOver = !!section && section.avg > section.limit + tolerance;
@@ -74,20 +73,19 @@ export class Radar {
   }
 
   #updateCamera({ lat, lng, spd, hdg, t }, events) {
-    const range = alertDistance(spd);
     const moving = spd >= MIN_SPEED && hdg !== null;
 
     if (!moving) {
       // 停紅燈：維持目前的提醒，但不新增
       if (!this.active) return null;
       const d = distance(lat, lng, this.active.lat, this.active.lng);
-      return d <= 800 ? { ...this.active, dist: d } : null;
+      return d <= ALERT_M + 50 ? { ...this.active, dist: d } : null;
     }
 
     const ahead = [];
     for (const c of this.#nearby(lat, lng)) {
       const d = distance(lat, lng, c.lat, c.lng);
-      if (d > range) continue;
+      if (d > ALERT_M) continue;
       if (c.brg >= 0 && angleDiff(c.brg, hdg) > 50) continue; // 拍對向的
       const off = angleDiff(bearing(lat, lng, c.lat, c.lng), hdg);
       if (off <= 30 || (d < 80 && off <= 60)) ahead.push({ c, d });
