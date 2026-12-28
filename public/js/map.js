@@ -49,8 +49,13 @@ export class RideMap extends EventTarget {
     this.riders = new Map(); // id → marker
     this.cameraLayer = L.layerGroup().addTo(this.map);
     this.cameras = [];
+    this.wantZoom = 16; // 第一次定位時拉近
     this.follow = 'me'; // me 跟著我｜all 看全部人｜free 自己滑
-    this.map.on('dragstart', () => this.setFollow('free'));
+    // 使用者自己拖或縮放地圖時就停止跟隨，不要把畫面搶回來
+    const free = () => this.setFollow('free');
+    this.map.on('dragstart dblclick', free);
+    node.addEventListener('wheel', free, { capture: true, passive: true });
+    node.addEventListener('touchstart', (e) => e.touches.length > 1 && free(), { capture: true, passive: true });
     this.map.on('moveend', () => this.#drawCameras());
     new ResizeObserver(() => this.map.invalidateSize()).observe(node);
   }
@@ -69,16 +74,20 @@ export class RideMap extends EventTarget {
   }
 
   setFollow(mode) {
-    if (this.follow === mode) return this.#refocus();
+    const again = this.follow === mode;
     this.follow = mode;
-    this.dispatchEvent(new Event('follow'));
+    if (!again) this.dispatchEvent(new Event('follow'));
+    // 第一次按：回到自己，保留目前的縮放；再按一次：拉近到街道大小
+    if (mode === 'me' && (again || this.map.getZoom() < 12)) this.wantZoom = 16;
     this.#refocus();
   }
 
   #refocus() {
     const pts = [...this.riders.values()].map((m) => m.getLatLng());
     if (this.follow === 'me' && this.me) {
-      this.map.setView(this.me, Math.max(this.map.getZoom(), 16), { animate: this.map.getZoom() >= 12 });
+      const zoom = this.wantZoom ?? this.map.getZoom();
+      this.wantZoom = null;
+      this.map.setView(this.me, zoom, { animate: this.map.getZoom() >= 12 });
     } else if (this.follow === 'all' && pts.length) {
       this.map.fitBounds(L.latLngBounds(pts), {
         paddingTopLeft: [50, Math.min(this.topInset() + 35, this.map.getSize().y * 0.5)], paddingBottomRight: [80, 70], maxZoom: 17,
