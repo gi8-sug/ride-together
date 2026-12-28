@@ -1,0 +1,21 @@
+{
+  "name": "ride-together",
+  "version": "1.0.0",
+  "private": true,
+  "description": "一起騎：車隊即時定位、語音、訊息與測速提醒",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js",
+    "update-cameras": "node scripts/update-cameras.js"
+  },
+  "dependencies": {
+    "@fontsource/barlow-condensed": "^6.0.1",
+    "leaflet": "^1.9.4",
+    "leaflet.gridlayer.googlemutant": "^0.16.0",
+    "ws": "^8.23.4"
+  }
+}

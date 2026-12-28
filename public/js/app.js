@@ -1,0 +1,604 @@
+import { angleDiff, bearing, distance, formatAge, formatDistance } from './geo.js';
+import { CAMERA_LABELS, Radar } from './radar.js';
+import { RideMap, colorOf, initialOf } from './map.js';
+import { Net } from './net.js';
+import { Voice } from './voice.js';
+
+const $ = (id) => document.getElementById(id);
+const STALE_MS = 30_000;
+const QUICK = ['等我一下', '我要加油', '停車休息', '前面有狀況，小心', '跟上了', '我到了', '你們在哪？'];
+const ERRORS = {
+  room_not_found: '找不到這個車隊。確認一下代碼，或請朋友重新傳邀請連結。',
+  room_full: '這個車隊已經滿 20 人了。',
+  name_required: '先填上你的名字。',
+};
+
+// ── 記在手機裡的設定 ──────────────────────────────
+const store = {
+  get: (k, d) => {
+    try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; }
+  },
+  set: (k, v) => {
+    try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* 無痕模式 */ }
+  },
+};
+const settings = { limit: 0, tolerance: 5, voice: true, read: true, ...store.get('settings') };
+const saveSettings = () => store.set('settings', settings);
+let key = store.get('key');
+if (!key) {
+  key = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+  store.set('key', key);
+}
+
+const members = new Map(); // id → { …, locAt, talkUntil }
+let myId = null;
+let net = null;
+let map = null;
+let myFix = null;
+let unread = 0;
+const voice = new Voice((packet) => net?.sendAudio(packet));
+
+// ── 測速資料 ──────────────────────────────────────
+let radar = new Radar();
+let cameraInfo = '測速資料載入中…';
+const camerasLoaded = fetch('/api/cameras')
+  .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+  .then((data) => {
+    radar = new Radar(data);
+    cameraInfo = `測速資料：${data.points.length} 個測速點、${data.sections.length} 個區間測速，${data.updated.slice(0, 10)} 更新。來源為政府公開資料，不包含臨時移動測速，實際速限以路旁標誌為準。`;
+  })
+  .catch(() => (cameraInfo = '測速資料載入失敗，現在不會有測速提醒。請重新整理。'))
+  .finally(() => ($('data-info').textContent = cameraInfo));
+
+// ── 說話 ──────────────────────────────────────────
+function speak(text, urgent = false) {
+  if (!('speechSynthesis' in window)) return;
+  if (urgent) speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = 'zh-TW';
+  u.rate = 1.1;
+  speechSynthesis.speak(u);
+}
+
+let toastTimer;
+function toast(text, ms = 5000) {
+  $('toast').textContent = text;
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => ($('toast').hidden = true), ms);
+}
+
+// ── 首頁 ──────────────────────────────────────────
+const inviteCode = new URLSearchParams(location.search).get('r')?.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+const setInvited = (on) => {
+  $('invited').hidden = !on;
+  $('normal').hidden = on;
+};
+$('name').value = store.get('name', '');
+$('invited-code').textContent = inviteCode ?? '';
+setInvited(!!inviteCode);
+$('not-invited').onclick = () => setInvited(false);
+
+const homeError = (text) => {
+  $('home-error').textContent = text;
+  $('home-error').hidden = !text;
+};
+
+$('join-form').onsubmit = (e) => {
+  e.preventDefault();
+  // 在代碼欄按鍵盤的「前往」時，瀏覽器會選第一顆按鈕，要自己判斷
+  let action = e.submitter?.value;
+  if (document.activeElement === $('code') && $('code').value.trim()) action = 'join';
+  const code = action === 'invited' ? inviteCode : $('code').value;
+  if (action === 'join' && !code.trim()) return homeError('先輸入車隊代碼。');
+  const name = $('name').value.trim();
+  store.set('name', name);
+  homeError('');
+  // 這次點擊同時解鎖聲音，之後才能自動播放
+  voice.unlock().catch(() => {});
+  if ('speechSynthesis' in window) speechSynthesis.speak(new SpeechSynthesisUtterance(''));
+  connect({ mode: action === 'create' ? 'create' : 'join', code, key, name });
+};
+
+function connect(info) {
+  net?.stop();
+  net = new Net(info);
+  net.addEventListener('welcome', ({ detail }) => onWelcome(detail));
+  net.addEventListener('error', ({ detail }) => {
+    showHome();
+    homeError(ERRORS[detail.error] ?? '加入失敗，請再試一次。');
+  });
+  net.addEventListener('replaced', () => {
+    showHome();
+    homeError('你在另一個分頁或視窗開啟了車隊，這裡已經停止。');
+  });
+  net.addEventListener('offline', () => {
+    if (myId) netState('沒有訊號，重新連線中');
+    else homeError('連不上伺服器，正在重試…（免費主機剛醒來約需 1 分鐘）');
+  });
+  net.addEventListener('member', ({ detail }) => {
+    const isNew = !members.has(detail.member.id);
+    upsertMember(detail.member);
+    if (isNew) toast(`${detail.member.name} 加入車隊`);
+    render();
+  });
+  net.addEventListener('left', ({ detail }) => removeMember(detail.id));
+  net.addEventListener('loc', ({ detail }) => {
+    const m = members.get(detail.id);
+    if (!m) return;
+    m.loc = detail;
+    m.locAt = Date.now();
+    drawRider(m);
+    renderSoon();
+  });
+  net.addEventListener('chat', ({ detail }) => onChat(detail.msg));
+  net.addEventListener('audio', ({ detail }) => {
+    voice.receive(detail.slot, detail.packet);
+    const m = [...members.values()].find((x) => x.slot === detail.slot);
+    if (!m) return;
+    const quiet = !(m.talkUntil > Date.now());
+    m.talkUntil = Date.now() + 500;
+    if (quiet) {
+      drawRider(m);
+      render();
+    }
+  });
+}
+
+const netState = (text) => {
+  $('net-state').textContent = text;
+  $('net-state').hidden = !text;
+};
+
+async function onWelcome(msg) {
+  const first = myId === null;
+  myId = msg.you;
+  // 重連後以伺服器的名單為準
+  for (const id of [...members.keys()]) if (!msg.members.some((m) => m.id === id)) removeMember(id);
+  $('home').hidden = true;
+  $('ride').hidden = false;
+  $('room-code').textContent = msg.room;
+  history.replaceState(null, '', `/?r=${msg.room}`);
+  netState('');
+  if (!map) await initMap();
+  msg.members.forEach(upsertMember);
+  $('messages').replaceChildren();
+  msg.chat.forEach(appendMessage);
+  if (first) {
+    startGps();
+    keepAwake();
+    if (msg.members.length === 1) toast('點左上角的代碼，把邀請連結傳給朋友', 8000);
+  }
+  if (myFix) sendFix();
+  render();
+}
+
+function showHome() {
+  stopGps();
+  voice.stopMic();
+  wakeLock?.release().catch(() => {});
+  wakeLock = null;
+  for (const id of [...members.keys()]) removeMember(id);
+  document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+  myId = null;
+  myFix = null;
+  unread = 0;
+  $('unread').hidden = true;
+  $('ride').hidden = true;
+  $('home').hidden = false;
+  $('alert').hidden = true;
+  $('speed').textContent = '--';
+}
+
+// ── 地圖與成員 ────────────────────────────────────
+async function initMap() {
+  map = new RideMap($('map'), () => $('top').offsetHeight);
+  const showFollow = () => {
+    $('follow-me').classList.toggle('is-on', map.follow === 'me');
+    $('follow-all').classList.toggle('is-on', map.follow === 'all');
+  };
+  map.addEventListener('follow', showFollow);
+  map.addEventListener('rider', ({ detail }) => openRider(detail));
+  showFollow();
+  camerasLoaded.then(() => map.setCameras(radar.cameras));
+  fetch('/api/config')
+    .then((r) => r.json())
+    .then(({ googleMapsKey }) => googleMapsKey && map.useGoogle(googleMapsKey))
+    .catch((e) => console.warn('改用 OpenStreetMap：', e));
+}
+$('follow-me').onclick = () => map.setFollow('me');
+$('follow-all').onclick = () => map.setFollow('all');
+
+function upsertMember(m) {
+  const old = members.get(m.id);
+  const next = { ...old, ...m };
+  if (m.loc) next.locAt = Date.now() - m.loc.age;
+  members.set(m.id, next);
+  drawRider(next);
+}
+
+function removeMember(id) {
+  const m = members.get(id);
+  if (!m) return;
+  members.delete(id);
+  map?.removeRider(id);
+  voice.remove(m.slot);
+  render();
+}
+
+const isStale = (m) => !m.online || (m.loc && Date.now() - m.locAt > STALE_MS);
+const isTalking = (m) => m.talkUntil > Date.now();
+
+function drawRider(m) {
+  const me = m.id === myId;
+  // 自己的位置用手機上的，不等伺服器
+  map?.setRider({ ...m, me, loc: me && myFix ? myFix : m.loc, stale: !me && isStale(m), talking: isTalking(m) });
+}
+
+function statusText(m) {
+  if (!m.loc) return m.online ? '等待定位' : '已離線';
+  if (isStale(m)) return formatAge(Date.now() - m.locAt);
+  if (!myFix) return `${Math.round(m.loc.spd ?? 0)} km/h`;
+  const d = distance(myFix.lat, myFix.lng, m.loc.lat, m.loc.lng);
+  let side = '';
+  if (myFix.hdg !== null && myFix.spd > 10 && d > 50) {
+    const a = angleDiff(bearing(myFix.lat, myFix.lng, m.loc.lat, m.loc.lng), myFix.hdg);
+    side = a < 70 ? '前方 ' : a > 110 ? '後方 ' : '';
+  }
+  return side + formatDistance(d);
+}
+
+const chips = new Map();
+function render() {
+  if (myId === null) return;
+  const others = [...members.values()].filter((m) => m.id !== myId);
+  for (const [id, chip] of chips) {
+    if (!members.has(id)) {
+      chip.li.remove();
+      chips.delete(id);
+    }
+  }
+  for (const m of others) {
+    let chip = chips.get(m.id);
+    if (!chip) {
+      const li = document.createElement('li');
+      const btn = document.createElement('button');
+      const [i, box, b, small] = ['i', 'span', 'b', 'small'].map((t) => document.createElement(t));
+      btn.className = 'chip';
+      btn.append(i, box);
+      box.append(b, small);
+      btn.onclick = () => openRider(m.id);
+      li.append(btn);
+      $('riders').append(li);
+      chips.set(m.id, (chip = { li, btn, i, b, small }));
+    }
+    chip.btn.style.setProperty('--c', colorOf(m.slot));
+    chip.btn.classList.toggle('is-stale', !!isStale(m));
+    chip.btn.classList.toggle('is-talking', isTalking(m));
+    chip.i.textContent = initialOf(m.name);
+    chip.b.textContent = m.name;
+    chip.small.textContent = statusText(m);
+  }
+  if ($('rider').open) fillRider();
+}
+let renderQueued = false;
+function renderSoon() {
+  if (renderQueued) return;
+  renderQueued = true;
+  setTimeout(() => {
+    renderQueued = false;
+    render();
+  }, 500);
+}
+setInterval(() => {
+  if (myId === null || document.hidden) return;
+  members.forEach(drawRider);
+  render();
+  checkGps();
+}, 1000);
+
+let openId = null;
+function openRider(id) {
+  openId = id;
+  fillRider();
+  if (!$('rider').open) $('rider').showModal();
+}
+function fillRider() {
+  const m = members.get(openId);
+  if (!m) return $('rider').close();
+  $('rider-name').textContent = m.name;
+  const rows = [
+    ['距離', myFix && m.loc ? formatDistance(distance(myFix.lat, myFix.lng, m.loc.lat, m.loc.lng)) : '--'],
+    ['時速', m.loc && !isStale(m) ? `${Math.round(m.loc.spd ?? 0)} km/h` : '--'],
+    ['位置更新', m.loc ? formatAge(Date.now() - m.locAt) : '還沒有'],
+  ];
+  $('rider-info').replaceChildren(
+    ...rows.map(([k, v]) => {
+      const div = document.createElement('div');
+      const [dt, dd] = ['dt', 'dd'].map((t) => document.createElement(t));
+      dt.textContent = k;
+      dd.textContent = v;
+      div.append(dt, dd);
+      return div;
+    }),
+  );
+  $('rider-focus').hidden = $('rider-nav').hidden = !m.loc;
+  if (m.loc) {
+    $('rider-nav').href =
+      `https://www.google.com/maps/dir/?api=1&destination=${m.loc.lat},${m.loc.lng}&travelmode=two-wheeler`;
+  }
+}
+$('rider-focus').onclick = () => {
+  const { loc } = members.get(openId);
+  $('rider').close();
+  map.focus([loc.lat, loc.lng]);
+};
+
+// ── 定位與測速 ────────────────────────────────────
+let watchId = null;
+let lastSent = 0;
+let gpsMessage = '';
+const showGps = (text) => {
+  if (text === gpsMessage) return;
+  gpsMessage = text;
+  if (text) toast(text, 10_000);
+};
+
+function startGps() {
+  stopGps();
+  if (!('geolocation' in navigator)) return showGps('這個瀏覽器不支援定位。');
+  watchId = navigator.geolocation.watchPosition(
+    onPosition,
+    (err) => {
+      if (err.code === err.PERMISSION_DENIED) {
+        showGps('定位被關閉了。請到手機設定允許瀏覽器使用位置，再重新整理。');
+      } else if (!myFix || Date.now() - myFix.at > 15_000) {
+        showGps('收不到 GPS，正在重試…');
+      }
+    },
+    { enableHighAccuracy: true, maximumAge: 1000, timeout: 20_000 },
+  );
+}
+function stopGps() {
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  watchId = null;
+}
+
+function onPosition({ coords, timestamp }) {
+  gpsMessage = '';
+  const prev = myFix;
+  const fix = { lat: coords.latitude, lng: coords.longitude, acc: coords.accuracy, at: Date.now(), t: timestamp };
+  let ms = coords.speed;
+  let hdg = Number.isFinite(coords.heading) && coords.heading >= 0 ? coords.heading % 360 : null;
+  if (prev) {
+    const d = distance(prev.lat, prev.lng, fix.lat, fix.lng);
+    const dt = (fix.t - prev.t) / 1000;
+    // 有些手機不給速度或方向，用前後兩點推算
+    if (!Number.isFinite(ms)) ms = dt > 0 && d > fix.acc / 4 ? d / dt : 0;
+    if (hdg === null) hdg = d > 8 && ms > 2 ? bearing(prev.lat, prev.lng, fix.lat, fix.lng) : prev.hdg;
+  }
+  fix.spd = Math.max(0, (Number.isFinite(ms) ? ms : 0) * 3.6);
+  fix.hdg = hdg;
+  // 剛定位時誤差可能好幾百公尺，太差的點不拿來判斷測速
+  const usable = fix.acc < 60;
+  myFix = fix;
+  if (Date.now() - lastSent >= 950) sendFix();
+  $('speed').textContent = Math.round(fix.spd);
+  if (usable) showRadar(radar.update(fix, { manualLimit: settings.limit, tolerance: settings.tolerance }));
+  const me = members.get(myId);
+  if (me) drawRider(me);
+  renderSoon();
+}
+
+function sendFix() {
+  const { lat, lng, spd, hdg, acc } = myFix;
+  if (net.send({ t: 'loc', lat, lng, spd, hdg, acc })) lastSent = Date.now();
+}
+
+function checkGps() {
+  if (!myFix) return;
+  const age = Date.now() - myFix.at;
+  if (age > 15_000) {
+    // 進隧道：不要讓舊的車速留在畫面上
+    $('speed').textContent = '--';
+    $('speed-box').classList.remove('is-over');
+    $('alert').hidden = true;
+  }
+  // 停著不動時手機可能不再回報位置，定期重送讓朋友知道你還在線上
+  if (age < 60_000 && Date.now() - lastSent > 10_000) sendFix();
+}
+
+function setSign(node, value) {
+  node.textContent = value;
+  node.classList.toggle('is-long', String(value).length > 2);
+}
+
+function showRadar({ camera, section, limit, over, events }) {
+  $('speed-box').classList.toggle('is-over', over);
+  const show = camera ?? section;
+  $('alert').hidden = !show;
+  $('alert').classList.toggle('is-over', over && !!show);
+  if (camera) {
+    setSign($('alert-limit'), camera.limit);
+    $('alert-limit').hidden = !camera.limit;
+    $('alert-title').textContent = CAMERA_LABELS[camera.type];
+    $('alert-desc').textContent = camera.desc;
+    $('alert-dist').textContent = formatDistance(camera.dist);
+  } else if (section) {
+    setSign($('alert-limit'), section.limit);
+    $('alert-limit').hidden = false;
+    $('alert-title').textContent = '區間測速中';
+    $('alert-desc').textContent = `平均車速，終點還有約 ${formatDistance(section.left)}`;
+    $('alert-dist').textContent = section.avg ? Math.round(section.avg) : '--';
+  }
+
+  for (const e of events) {
+    let text;
+    if (e.type === 'camera') {
+      const lim = e.camera.limit ? `，速限 ${e.camera.limit}` : '';
+      text = `前方 ${Math.max(50, Math.round(e.dist / 50) * 50)} 公尺，${CAMERA_LABELS[e.camera.type]}${lim}`;
+      voice.beep(1, 880);
+    } else if (e.type === 'section-start') text = `進入區間測速，速限 ${e.limit}`;
+    else if (e.type === 'section-end') text = `區間測速結束，平均 ${Math.round(e.avg)} 公里`;
+    else if (e.type === 'over') {
+      voice.beep(3, 1400);
+      navigator.vibrate?.([200, 100, 200]);
+      text = e.average ? '平均車速過快，請減速' : `超速了，速限 ${limit}`;
+    }
+    if (settings.voice) speak(text, e.type !== 'over');
+  }
+}
+
+// ── 訊息 ──────────────────────────────────────────
+function appendMessage(m) {
+  const li = document.createElement('li');
+  const who = document.createElement('small');
+  const time = new Date(m.ts).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false });
+  li.classList.toggle('mine', m.id === myId);
+  const slot = members.get(m.id)?.slot;
+  if (slot !== undefined) li.style.setProperty('--c', colorOf(slot));
+  who.textContent = m.id === myId ? time : `${m.name}　${time}`;
+  li.append(who, m.text);
+  $('messages').append(li);
+  $('messages').scrollTop = $('messages').scrollHeight;
+}
+function onChat(m) {
+  appendMessage(m);
+  if (m.id === myId) return;
+  if (settings.read) speak(`${m.name}說，${m.text}`);
+  if ($('chat').open) return;
+  $('unread').textContent = ++unread;
+  $('unread').hidden = false;
+  toast(`${m.name}：${m.text}`, 7000);
+}
+function sendChat(text) {
+  if (!text.trim()) return;
+  const sent = net.send({ t: 'chat', text }, true);
+  toast(sent ? `已傳送：${text}` : '現在沒有訊號，連上後會自動送出', sent ? 2500 : 5000);
+}
+for (const text of QUICK) {
+  const b = document.createElement('button');
+  b.textContent = text;
+  b.onclick = () => {
+    sendChat(text);
+    $('chat').close();
+  };
+  $('quick').append(b);
+}
+$('chat-form').onsubmit = (e) => {
+  e.preventDefault();
+  sendChat($('chat-input').value);
+  $('chat-input').value = '';
+};
+$('chat-btn').onclick = () => {
+  unread = 0;
+  $('unread').hidden = true;
+  $('chat').showModal();
+  $('messages').scrollTop = $('messages').scrollHeight;
+};
+
+// ── 麥克風 ────────────────────────────────────────
+$('mic').onclick = async () => {
+  if (voice.micOn) return voice.stopMic();
+  $('mic').disabled = true;
+  try {
+    await voice.startMic();
+  } catch (e) {
+    toast(
+      e.name === 'NotAllowedError'
+        ? '麥克風被關閉了。請到手機設定允許瀏覽器使用麥克風。'
+        : '麥克風打不開，可能正被其他 App 使用。',
+      8000,
+    );
+  }
+  $('mic').disabled = false;
+};
+const micLabel = (talking) => {
+  $('mic').setAttribute('aria-pressed', voice.micOn);
+  $('mic').classList.toggle('is-talking', talking && voice.micOn);
+  $('mic-label').textContent = !voice.micOn ? '開麥克風' : talking ? '說話中' : '麥克風已開';
+};
+voice.addEventListener('mic', () => micLabel(false));
+voice.addEventListener('talking', ({ detail }) => micLabel(detail));
+
+// ── 邀請與設定 ────────────────────────────────────
+$('room-btn').onclick = async () => {
+  const code = $('room-code').textContent;
+  const url = `${location.origin}/?r=${code}`;
+  if (navigator.share) {
+    try {
+      return await navigator.share({ title: '一起騎', text: `加入我的車隊，代碼 ${code}`, url });
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+    toast('邀請連結已複製，貼給朋友就能加入');
+  } catch {
+    toast(`把這個連結傳給朋友：${url}`, 15_000);
+  }
+};
+
+function options(node, values, prop, label) {
+  const draw = () => [...node.children].forEach((b, i) => b.setAttribute('aria-pressed', settings[prop] === values[i]));
+  for (const v of values) {
+    const b = document.createElement('button');
+    b.textContent = label(v);
+    b.onclick = () => {
+      settings[prop] = v;
+      saveSettings();
+      draw();
+      drawLimit();
+    };
+    node.append(b);
+  }
+  draw();
+}
+function drawLimit() {
+  setSign($('limit-btn'), settings.limit || '設速限');
+  $('limit-btn').classList.toggle('is-off', !settings.limit);
+}
+options($('limit-options'), [0, 40, 50, 60, 70, 80, 90, 100, 110], 'limit', (v) => v || '關閉');
+options($('tolerance-options'), [0, 5, 10], 'tolerance', (v) => (v ? `+${v}` : '一超過就提醒'));
+drawLimit();
+for (const [id, prop] of [['set-voice', 'voice'], ['set-read', 'read']]) {
+  $(id).checked = settings[prop];
+  $(id).onchange = () => {
+    settings[prop] = $(id).checked;
+    saveSettings();
+  };
+}
+$('settings-btn').onclick = $('limit-btn').onclick = () => $('settings').showModal();
+$('leave').onclick = () => {
+  net.leave();
+  showHome();
+  setInvited(false);
+  history.replaceState(null, '', '/');
+};
+document.querySelectorAll('dialog').forEach((d) => {
+  d.addEventListener('click', (e) => {
+    if (e.target === d || e.target.closest('[data-close]')) d.close();
+  });
+});
+
+// ── 螢幕保持亮著、切回來時恢復 ────────────────────
+let wakeLock = null;
+async function keepAwake() {
+  try {
+    wakeLock = await navigator.wakeLock?.request('screen');
+    if (!wakeLock) throw new Error('unsupported');
+  } catch {
+    toast('這支手機不能自動保持螢幕亮著，請到設定把「自動鎖定」調長一點。', 8000);
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || myId === null) return;
+  keepAwake();
+  voice.resume();
+  net.wake();
+  startGps();
+});
+document.addEventListener('pointerdown', () => voice.resume(), { passive: true });
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

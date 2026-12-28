@@ -1,0 +1,148 @@
+import { CAMERA_LABELS } from './radar.js';
+
+const L = window.L;
+export const COLORS = [
+  '#0a5fb4', '#c2410c', '#7c3aed', '#be185d', '#0f766e', '#a16207', '#4338ca', '#b91c1c', '#15803d', '#475569',
+];
+export const colorOf = (slot) => COLORS[slot % COLORS.length];
+export const initialOf = (name) => [...name][0]?.toUpperCase() ?? '?';
+
+/** 用 DOM 組圖示，名字一律當純文字，避免有人用名字塞程式碼 */
+function el(tag, className, text) {
+  const n = document.createElement(tag);
+  if (className) n.className = className;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+
+function loadGoogle(key) {
+  return new Promise((ok, fail) => {
+    window.__gmapsReady = ok;
+    window.gm_authFailure = () => window.dispatchEvent(new Event('gmaps-auth-failed'));
+    const s = el('script');
+    s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&v=weekly&loading=async&language=zh-TW&region=TW&callback=__gmapsReady`;
+    s.onerror = () => fail(new Error('Google Maps 載入失敗'));
+    document.head.append(s);
+  }).then(
+    () =>
+      new Promise((ok, fail) => {
+        const s = el('script');
+        s.src = '/vendor/googlemutant.js';
+        s.onload = ok;
+        s.onerror = fail;
+        document.head.append(s);
+      }),
+  );
+}
+
+export class RideMap extends EventTarget {
+  /** topInset：上方被面板蓋住的高度，「看全部人」時要避開 */
+  constructor(node, topInset = () => 0) {
+    super();
+    this.topInset = topInset;
+    this.map = L.map(node, { zoomControl: false, attributionControl: true }).setView([23.75, 120.95], 7);
+    this.map.attributionControl.setPrefix(false);
+    this.osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    }).addTo(this.map);
+    this.riders = new Map(); // id → marker
+    this.cameraLayer = L.layerGroup().addTo(this.map);
+    this.cameras = [];
+    this.follow = 'me'; // me 跟著我｜all 看全部人｜free 自己滑
+    this.map.on('dragstart', () => this.setFollow('free'));
+    this.map.on('moveend', () => this.#drawCameras());
+    new ResizeObserver(() => this.map.invalidateSize()).observe(node);
+  }
+
+  async useGoogle(key) {
+    await loadGoogle(key);
+    const google = L.gridLayer.googleMutant({ type: 'roadmap', maxZoom: 21 });
+    google.addGoogleLayer('TrafficLayer');
+    this.map.removeLayer(this.osm);
+    google.addTo(this.map);
+    // 金鑰無效或額度用完時，退回免費地圖
+    window.addEventListener('gmaps-auth-failed', () => {
+      this.map.removeLayer(google);
+      this.osm.addTo(this.map);
+    }, { once: true });
+  }
+
+  setFollow(mode) {
+    if (this.follow === mode) return this.#refocus();
+    this.follow = mode;
+    this.dispatchEvent(new Event('follow'));
+    this.#refocus();
+  }
+
+  #refocus() {
+    const pts = [...this.riders.values()].map((m) => m.getLatLng());
+    if (this.follow === 'me' && this.me) {
+      this.map.setView(this.me, Math.max(this.map.getZoom(), 16), { animate: this.map.getZoom() >= 12 });
+    } else if (this.follow === 'all' && pts.length) {
+      this.map.fitBounds(L.latLngBounds(pts), {
+        paddingTopLeft: [50, Math.min(this.topInset() + 35, this.map.getSize().y * 0.5)], paddingBottomRight: [80, 70], maxZoom: 17,
+      });
+    }
+  }
+
+  focus(latlng) {
+    this.follow = 'free';
+    this.dispatchEvent(new Event('follow'));
+    this.map.setView(latlng, 16);
+  }
+
+  setRider({ id, slot, name, me, loc, stale, talking }) {
+    if (!loc) return;
+    let marker = this.riders.get(id);
+    if (!marker) {
+      const root = el('div', 'rider');
+      root.append(el('i', 'rider-arrow'), el('b', 'rider-dot'), el('span', 'rider-name'));
+      marker = L.marker([loc.lat, loc.lng], {
+        icon: L.divIcon({ html: root, className: 'rider-icon', iconSize: [44, 44] }),
+        zIndexOffset: me ? 1000 : 500,
+        keyboard: false,
+      }).addTo(this.map);
+      marker.root = root;
+      if (!me) marker.on('click', () => this.dispatchEvent(new CustomEvent('rider', { detail: id })));
+      this.riders.set(id, marker);
+    }
+    marker.setLatLng([loc.lat, loc.lng]);
+    const [arrow, dot, label] = marker.root.children;
+    marker.root.style.setProperty('--c', colorOf(slot));
+    marker.root.classList.toggle('is-me', !!me);
+    marker.root.classList.toggle('is-stale', !!stale);
+    marker.root.classList.toggle('is-talking', !!talking);
+    arrow.hidden = loc.hdg === null;
+    arrow.style.transform = `rotate(${loc.hdg ?? 0}deg)`;
+    dot.textContent = initialOf(name);
+    label.textContent = me ? '我' : name;
+    if (me) this.me = marker.getLatLng();
+    if (this.follow === 'all' || (this.follow === 'me' && me)) this.#refocus();
+  }
+
+  removeRider(id) {
+    this.riders.get(id)?.remove();
+    this.riders.delete(id);
+  }
+
+  setCameras(list) {
+    this.cameras = list;
+    this.#drawCameras();
+  }
+
+  #drawCameras() {
+    this.cameraLayer.clearLayers();
+    if (this.map.getZoom() < 13) return;
+    const box = this.map.getBounds().pad(0.1);
+    for (const c of this.cameras) {
+      if (!box.contains([c.lat, c.lng])) continue;
+      const sign = el('div', c.limit ? 'cam cam-limit' : 'cam cam-other', c.limit || (c.type === 1 ? '紅' : '拍'));
+      const info = el('div');
+      info.append(el('b', '', CAMERA_LABELS[c.type]), el('br'), c.desc);
+      L.marker([c.lat, c.lng], {
+        icon: L.divIcon({ html: sign, className: '', iconSize: [28, 28] }), keyboard: false,
+      }).bindPopup(info).addTo(this.cameraLayer);
+    }
+  }
+}

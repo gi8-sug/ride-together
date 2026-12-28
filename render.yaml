@@ -1,0 +1,10 @@
+# Render 一鍵架設設定
+services:
+  - type: web
+    name: ride-together
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci --omit=dev
+    startCommand: node server.js
+    healthCheckPath: /healthz
