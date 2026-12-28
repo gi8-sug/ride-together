@@ -2,6 +2,7 @@ import { angleDiff, bearing, distance, formatAge, formatDistance } from './geo.j
 import { CAMERA_LABELS, Radar } from './radar.js';
 import { RideMap, colorOf, initialOf } from './map.js';
 import { Net } from './net.js';
+import { inApp } from './inapp.js';
 import { Speaker } from './speech.js';
 import { Voice } from './voice.js';
 import { Navigator, dropDetours, formatDuration, planRoutes, viasAhead } from './nav.js';
@@ -92,6 +93,19 @@ $('name').value = store.get('name', '');
 $('invited-code').textContent = inviteCode ?? '';
 setInvited(!!inviteCode);
 $('not-invited').onclick = () => setInvited(false);
+
+const outside = inApp(navigator.userAgent, location.href);
+if (outside) {
+  $('in-app').hidden = false;
+  $('in-app-text').textContent = `你現在用的是 ${outside.app} 內建的瀏覽器，語音、麥克風或定位可能不能用。`
+    + (outside.href ? '沒有反應的話，點右上角的選單，選「在瀏覽器中開啟」。' : '點右上角的選單，選「在瀏覽器中開啟」；或複製網址，貼到 Safari。');
+  $('in-app-open').hidden = !outside.href;
+  if (outside.href) $('in-app-open').href = outside.href;
+  $('in-app-copy').onclick = async () => {
+    const done = await navigator.clipboard?.writeText(location.href).then(() => true, () => false);
+    $('in-app-copy').textContent = done ? '已複製，貼到瀏覽器打開' : location.href;
+  };
+}
 
 const homeError = (text) => {
   $('home-error').textContent = text;
@@ -812,7 +826,8 @@ voice.addEventListener('talking', ({ detail }) => micLabel(detail));
 // ── 邀請與設定 ────────────────────────────────────
 $('room-btn').onclick = async () => {
   const code = $('room-code').textContent;
-  const url = `${location.origin}/?r=${code}`;
+  // 最後那段讓 LINE 直接用手機的瀏覽器打開，其他 App 會忽略
+  const url = `${location.origin}/?r=${code}&openExternalBrowser=1`;
   if (navigator.share) {
     try {
       return await navigator.share({ title: '一起騎', text: `加入我的車隊，代碼 ${code}`, url });
