@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Navigator, buildRoute, decodeShape, formatDuration, isBanned, isUnsure, planRoutes, streetName } from '../public/js/nav.js';
+import { Navigator, buildRoute, decodeShape, formatDuration, isBanned, isUnsure, planRoutes, viasAhead, dropDetours, streetName } from '../public/js/nav.js';
 import { rankPlaces } from '../public/js/places.js';
 
 const M = 1 / 111_195;
@@ -137,7 +137,7 @@ const A = { lat: 24, lng: 121, spd: 0, hdg: null };
 const B = { lat: 24.02, lng: 121 };
 
 test('合法的路線依時間排序，最快的排第一', async (t) => {
-  const asked = fakeService(t, [{ trip: variant(501), alternates: [{ trip: variant(400) }] }]);
+  const asked = fakeService(t, [{ trip: variant(499), alternates: [{ trip: variant(400) }] }]);
   const routes = await planRoutes(A, B);
   assert.equal(asked.length, 1);
   assert.equal(routes.length, 2);
@@ -146,13 +146,13 @@ test('合法的路線依時間排序，最快的排第一', async (t) => {
 
 test('最快的走國道：保留能騎的部分繞開國道，不會直接拿慢的交差', async (t) => {
   const asked = fakeService(t, [
-    { trip: variant(901), alternates: [{ trip: variant(300, ['1', '國道1號']) }] },
+    { trip: variant(499), alternates: [{ trip: variant(300, ['1', '國道1號']) }] },
     { trip: variant(402) },
   ]);
   const routes = await planRoutes(A, B);
   assert.equal(asked.length, 2);
   assert.ok(asked[1].exclude_locations.length >= 1);
-  assert.deepEqual(routes.map((r) => r.times[1][1]), [402, 901]);
+  assert.deepEqual(routes.map((r) => r.times[1][1]), [402, 499]);
 });
 
 test('編號 61：側車道可以騎，主線不行', async (t) => {
@@ -189,4 +189,26 @@ test('分類搜尋：沒有名字的店也列出，而且只看遠近', () => {
   const r = (name, lat, importance) => ({ name, type: 'fuel', lat, lon: 121, importance, display_name: '中正路, 桃園市, 臺灣' });
   const found = rankPlaces([r('台塑', 24.05, 0.5), r('', 24.01, 0)], { lat: 24, lng: 121 }, '加油站');
   assert.deepEqual(found.map((p) => p.name), ['加油站', '台塑']);
+});
+
+test('指定途經：依序帶進路線，重新規劃時不回頭找已經過的點', async (t) => {
+  const asked = fakeService(t, [{ trip: variant(400) }]);
+  const vias = [{ lat: 24.004, lng: 121 }, { lat: 24.009, lng: 121 }];
+  const [route] = await planRoutes(A, B, { vias });
+  assert.deepEqual(asked[0].locations.map((l) => [l.lat, l.type]), [[24, undefined], [24.004, 'through'], [24.009, 'through'], [24.02, undefined]]);
+  assert.equal(asked[0].alternates, undefined);
+  const points = [[24, 121], [24.004, 121], [24.009, 121], [24.02, 121]];
+  const straight = { points, cum: [0, 445, 1001, 2224] };
+  assert.equal(viasAhead(straight, vias, 0, A, B).length, 2);
+  assert.deepEqual(viasAhead(straight, vias, 600, { lat: 24.0055, lng: 121 }, B), [vias[1]]);
+  assert.ok(route.length > 0);
+});
+
+test('途經點：頭尾害人繞路的拿掉，查不到時不動', async (t) => {
+  const vias = [1, 2, 3, 4].map((n) => ({ lat: 24 + n / 1000, lng: 121 }));
+  const table = (viaB, direct) => ({ sources_to_targets: [[{ time: viaB }, { time: direct }], [{ time: 0 }, { time: viaB }]] });
+  const replies = [table(900, 1000), table(500, 1000)];
+  t.mock.method(globalThis, 'fetch', async () => (replies.length ? Response.json(replies.shift()) : new Response('', { status: 500 })));
+  assert.deepEqual(await dropDetours(A, vias, B), vias.slice(1));
+  assert.deepEqual(await dropDetours(A, vias, B), vias);
 });

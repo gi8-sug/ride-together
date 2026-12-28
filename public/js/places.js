@@ -45,16 +45,13 @@ export function rankPlaces(results, near, label) {
   return out.slice(0, 8);
 }
 
-async function lookup(q, near, boxOnly) {
-  const params = new URLSearchParams({ q, format: 'jsonv2', countrycodes: 'tw', 'accept-language': 'zh-TW', limit: 20 });
-  if (near) {
-    const r = boxOnly ?? 0.2; // 度，0.1 約 10 公里
-    params.set('viewbox', [near.lng - r, near.lat + r, near.lng + r, near.lat - r].join(','));
-    if (boxOnly) {
-      params.set('bounded', 1);
-      params.set('limit', 40);
-    }
-  }
+const nearBox = (near, r) => [near.lng - r, near.lat + r, near.lng + r, near.lat - r].join(','); // 度，0.1 約 10 公里
+
+export async function lookup(q, near, extra = {}) {
+  const params = new URLSearchParams({
+    q, format: 'jsonv2', countrycodes: 'tw', 'accept-language': 'zh-TW', limit: 20,
+    ...(near && { viewbox: nearBox(near, 0.2) }), ...extra,
+  });
   const url = `https://nominatim.openstreetmap.org/search?${params}`;
   for (let attempt = 0; ; attempt++) {
     try {
@@ -74,7 +71,7 @@ export async function searchPlaces(q, near) {
   if (near && Object.hasOwn(CATEGORIES, q)) {
     // 先找 3 公里內；郊區找不到再放大
     for (const radius of [0.03, 0.15]) {
-      const found = rankPlaces(await lookup(`[${CATEGORIES[q]}]`, near, radius), near, q);
+      const found = rankPlaces(await lookup(`[${CATEGORIES[q]}]`, near, { viewbox: nearBox(near, radius), bounded: 1, limit: 40 }), near, q);
       if (found.length) return found;
       await new Promise((ok) => setTimeout(ok, 1100));
     }

@@ -92,7 +92,11 @@
     <div class="sheet-head"><h2 id="plan-name"></h2><button class="icon-btn" id="plan-close" aria-label="取消"><svg><use href="#i-close"/></svg></button></div>
     <p id="plan-status" role="status"></p>
     <div id="plan-routes"></div>
-    <p class="fine">機車路線，已避開國道和快速道路。禁行機車與兩段式左轉請依現場標誌。</p>
+    <form id="via-form" autocomplete="off">
+      <label for="via-input">照 Google 走：填它寫的「途經」</label>
+      <div class="row"><input id="via-input" enterkeyhint="go" maxlength="60" placeholder="例如 台17線、西部濱海公路"><button class="btn">套用</button></div>
+    </form>
+    <p class="fine">機車路線，已避開國道和快速道路。禁行機車與兩段式左轉請依現場標誌。時間是粗估，沒有即時路況。</p>
     <button class="btn primary" id="plan-start">開始導航</button>
     <a class="btn" id="plan-google" target="_blank" rel="noopener">改用 Google 地圖導航</a>
   </section>
@@ -121,7 +125,7 @@
 <dialog id="search">
   <div class="sheet-head"><h2>要去哪裡？</h2><button class="icon-btn" data-close aria-label="關閉"><svg><use href="#i-close"/></svg></button></div>
   <form id="search-form" class="row" autocomplete="off">
-    <input id="search-input" enterkeyhint="search" placeholder="地點、店名或路名" aria-label="地點、店名或路名">
+    <input id="search-input" enterkeyhint="search" placeholder="地點，或貼上 Google 地圖連結" aria-label="地點，或貼上 Google 地圖連結">
     <button class="btn primary">搜尋</button>
   </form>
   <p id="search-status" class="fine" role="status"></p>

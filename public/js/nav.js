@@ -173,14 +173,15 @@ function keepPoints(points, parts) {
 }
 const thin = (pts, max) => (pts.length <= max ? pts : Array.from({ length: max }, (_, i) => pts[Math.floor((i * pts.length) / max)]));
 
-/** 回傳 1～3 條機車能走的路線，最快的排第一 */
-export async function planRoutes(from, to, { rounds = 4 } = {}) {
+/** 回傳 1～3 條機車能走的路線，最快的排第一。vias 是一定要依序經過的點，有給就只回傳一條 */
+export async function planRoutes(from, to, { rounds = 4, vias = [] } = {}) {
   const start = { lat: from.lat, lon: from.lng };
   // 騎行中重新規劃：告訴它目前方向，避免叫人原地迴轉
   if (from.spd > 10 && from.hdg !== null) Object.assign(start, { heading: Math.round(from.hdg) % 360, heading_tolerance: 60 });
   const legal = new Map(); // 路線形狀 → 路線
   let exclude = [];
-  let keep = [];
+  const fixed = vias.map((v) => ({ lat: v.lat, lon: v.lng, type: 'through', radius: 100 }));
+  let keep = fixed;
   for (let round = 0; round < rounds; round++) {
     const data = await call('route', {
       locations: [start, ...keep, { lat: to.lat, lon: to.lng }],
@@ -204,10 +205,44 @@ export async function planRoutes(from, to, { rounds = 4 } = {}) {
     // 最快的那條有禁行路段：保留能騎的部分，只繞開那幾段再問一次
     if (!blocked || blocked.trip.summary.time > best * 0.97) break;
     exclude = thin([...exclude, ...excludePoints(blocked.points, blocked.parts)], MAX_EXCLUDE);
-    keep = keepPoints(blocked.points, blocked.parts);
+    if (!fixed.length) keep = keepPoints(blocked.points, blocked.parts);
   }
   if (!legal.size) throw new Error('no_legal_route');
-  return [...legal.values()].sort((a, b) => a.summary.time - b.summary.time).slice(0, 3).map(buildRoute);
+  const sorted = [...legal.values()].sort((a, b) => a.summary.time - b.summary.time);
+  // 比最快的慢超過四分之一就不值得列出來
+  return sorted.filter((t) => t.summary.time <= sorted[0].summary.time * 1.25).slice(0, 3).map(buildRoute);
+}
+
+/** 第一個和最後一個途經點如果害人多繞超過 6 分鐘就拿掉，讓路線從順路的地方上、下那條路 */
+export async function dropDetours(from, vias, to) {
+  if (vias.length < 4) return vias;
+  const wasteful = async (a, b, c) => {
+    const at = [a, b, c].map((p) => ({ lat: p.lat, lon: p.lng, radius: 100 }));
+    const { sources_to_targets: t } = await call('sources_to_targets', {
+      sources: at.slice(0, 2), targets: at.slice(1), costing: 'motorcycle', costing_options: { motorcycle: { use_highways: 0, use_trails: 0 } },
+    });
+    return t[0][0].time + t[1][1].time - t[0][1].time > 360;
+  };
+  const skip = () => false; // 查不到就照原本的走
+  const first = await wasteful(from, vias[0], vias[1]).catch(skip);
+  const last = await wasteful(vias.at(-2), vias.at(-1), to).catch(skip);
+  return vias.slice(first ? 1 : 0, last ? -1 : undefined);
+}
+
+/** 從某個進度、某個位置看，還沒經過的途經點 */
+export function viasAhead(route, vias, pos, from, to) {
+  const { points, cum } = route;
+  const left = distance(from.lat, from.lng, to.lat, to.lng);
+  return vias.filter((v) => {
+    let best = Infinity;
+    let at = 0;
+    points.forEach((p, i) => {
+      const d = distance(...p, v.lat, v.lng);
+      if (d < best) [best, at] = [d, cum[i]];
+    });
+    // 已經比途經點更靠近目的地，就別叫人回頭
+    return at > pos && distance(v.lat, v.lng, to.lat, to.lng) < left;
+  });
 }
 
 // ── 逐步導航 ──────────────────────────────────────

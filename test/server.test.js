@@ -152,3 +152,10 @@ test('網頁檔案與測速資料', async () => {
     assert.ok([400, 404].includes((await get(p)).status), p);
   }
 });
+
+test('Google 短網址：只查 maps.app.goo.gl，其他一律拒絕', async () => {
+  for (const u of ['', 'http://localhost/', 'https://example.com/a', 'https://maps.app.goo.gl.evil.com/a', 'https://maps.app.goo.gl/a/../b', 'https://maps.app.goo.gl@evil.com/a']) {
+    const res = await fetch(`http://localhost:${srv.port}/api/link?u=${encodeURIComponent(u)}`);
+    assert.equal(res.status, 400, u);
+  }
+});

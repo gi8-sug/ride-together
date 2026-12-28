@@ -23,6 +23,7 @@ const MIME = {
   '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2',
 };
 const MAX_AUDIO_BACKLOG = 32 * 1024; // 對方網路塞住時丟掉語音，避免越積越慢
+const SHORT_LINK = /^https:\/\/maps\.app\.goo\.gl\/[\w-]{1,64}$/;
 const MAX_BAD_JOINS = 10;
 
 export async function startServer({ port = 0, googleMapsKey = '', autoUpdate = false } = {}) {
@@ -51,8 +52,11 @@ export async function startServer({ port = 0, googleMapsKey = '', autoUpdate = f
     };
 
     let path;
+    let query;
     try {
-      path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+      const url = new URL(req.url, 'http://x');
+      path = decodeURIComponent(url.pathname);
+      query = url.searchParams;
     } catch {
       return void res.writeHead(400).end();
     }
@@ -63,6 +67,21 @@ export async function startServer({ port = 0, googleMapsKey = '', autoUpdate = f
       return send(gz ? cameras.gz : cameras.body, MIME['.json'], {
         ETag: cameras.etag, Vary: 'Accept-Encoding', ...(gz && { 'Content-Encoding': 'gzip' }),
       });
+    }
+
+    // Google 分享的短網址，瀏覽器自己讀不到內容，由伺服器查出完整網址。只查這一個網站，也不跟著轉址
+    if (path === '/api/link') {
+      const link = query.get('u') ?? '';
+      if (!SHORT_LINK.test(link)) return void res.writeHead(400).end();
+      try {
+        const r = await fetch(link, { redirect: 'manual', signal: AbortSignal.timeout(8000) });
+        const url = r.headers.get('location') ?? '';
+        if (!/^https:\/\/(www|maps)\.google\.com(\.tw)?\//.test(url)) return void res.writeHead(404).end();
+        res.writeHead(200, { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store' }).end(JSON.stringify({ url }));
+      } catch {
+        res.writeHead(502).end();
+      }
+      return;
     }
 
     let file;

@@ -1,0 +1,43 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { googleLink, parseGoogleUrl, parseVia, pickVias, roadRefs } from '../public/js/via.js';
+
+test('途經：看得懂 Google 的寫法', () => {
+  assert.deepEqual(parseVia('途經 西部濱海公路/台17線'), ['西部濱海公路', '台17線']);
+  assert.deepEqual(parseVia('台17線、中豐新路, 清水'), ['台17線', '中豐新路', '清水']);
+  assert.deepEqual(roadRefs('台17線'), ['17']);
+  assert.deepEqual(roadRefs('臺14甲'), ['14甲']);
+  assert.deepEqual(roadRefs('西部濱海公路'), ['61', '15']);
+  for (const n of ['中豐新路', '清水', '台中']) assert.equal(roadRefs(n), null, n);
+});
+
+test('途經點：順路、依序、不擠在一起，也不拉到很遠的地方', () => {
+  const from = { lat: 24, lng: 120.5 };
+  const to = { lat: 25, lng: 120.5 };
+  const road = Array.from({ length: 90 }, (_, i) => [25.6 - i * 0.025, 120.4]); // 由北到南，兩端都超出
+  const vias = pickVias([road], from, to);
+  assert.ok(vias.length >= 5 && vias.length <= 15);
+  assert.ok(vias.every((v, i) => i === 0 || v.lat > vias[i - 1].lat));
+  assert.ok(vias[0].lat > 24 && vias.at(-1).lat < 25);
+  assert.deepEqual(pickVias([road.map(([a]) => [a, 121.5])], from, to), []);
+  // 平行的第二條路不會讓路線左右來回
+  assert.deepEqual(pickVias([road, road.map(([a, b]) => [a + 0.01, b + 0.02])], from, to), vias);
+});
+
+test('Google 分享連結：目的地、停靠點', () => {
+  assert.equal(googleLink('分享的路徑 https://maps.app.goo.gl/AbC123xyz 謝謝'), 'https://maps.app.goo.gl/AbC123xyz');
+  assert.equal(googleLink('https://example.com/maps'), null);
+  const name = encodeURIComponent('桃園市立圖書館總館');
+  // 從目前位置出發（起點只在路徑裡）
+  assert.deepEqual(
+    parseGoogleUrl(`https://www.google.com/maps/dir/24.0,120.5/${name}/data=!4m12!4m11!1m1!4e1!1m5!1m4!1s0x1:0x2!8m2!3d25.0178188!4d121.3000903!2m1!11b1!3e9?utm_source=x`),
+    { name: '桃園市立圖書館總館', lat: 25.0178188, lng: 121.3000903, stops: [] },
+  );
+  // 起點是地名、中間有停靠點
+  assert.deepEqual(
+    parseGoogleUrl('https://www.google.com/maps/dir/A/B/C/@24,120,9z/data=!4m20!4m19!1m5!1m1!1s0x1:0x1!2m2!1d120.1!2d23.1!1m5!1m1!1s0x1:0x2!2m2!1d120.2!2d23.2!1m5!1m1!1s0x1:0x3!2m2!1d120.3!2d23.3!3e9'),
+    { name: 'C', lat: 23.3, lng: 120.3, stops: [{ lat: 23.2, lng: 120.2 }] },
+  );
+  assert.deepEqual(parseGoogleUrl('https://www.google.com/maps/dir/24.0,120.5/25.0,121.0/'), { name: 'Google 地圖選的地點', lat: 25, lng: 121, stops: [] });
+  assert.equal(parseGoogleUrl('https://www.google.com/maps/search/x'), null);
+});

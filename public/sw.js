@@ -1,8 +1,8 @@
 // 有網路就拿最新版；沒訊號時用上次存下來的，測速提醒在山區也能用
-const CACHE = 'ride-v2';
+const CACHE = 'ride-v3';
 const SHELL = [
   '/', '/style.css', '/js/app.js', '/js/geo.js', '/js/radar.js', '/js/codec.js', '/js/voice.js', '/js/net.js',
-  '/js/map.js', '/js/nav.js', '/js/places.js', '/js/worklet.js', '/vendor/leaflet.js', '/vendor/leaflet.css', '/vendor/barlow-600.woff2',
+  '/js/map.js', '/js/nav.js', '/js/places.js', '/js/via.js', '/roads.json', '/js/worklet.js', '/vendor/leaflet.js', '/vendor/leaflet.css', '/vendor/barlow-600.woff2',
   '/vendor/barlow-700.woff2', '/api/cameras', '/api/config',
 ];
 
@@ -18,7 +18,7 @@ self.addEventListener('activate', (e) => {
 });
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.origin !== location.origin) return;
+  if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname === '/api/link') return;
   const cacheKey = e.request.mode === 'navigate' ? '/' : e.request;
   e.respondWith(
     fetch(e.request)

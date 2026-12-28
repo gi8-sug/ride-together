@@ -3,8 +3,9 @@ import { CAMERA_LABELS, Radar } from './radar.js';
 import { RideMap, colorOf, initialOf } from './map.js';
 import { Net } from './net.js';
 import { Voice } from './voice.js';
-import { Navigator, formatDuration, planRoutes } from './nav.js';
+import { Navigator, dropDetours, formatDuration, planRoutes, viasAhead } from './nav.js';
 import { searchPlaces } from './places.js';
+import { findVias, googleLink, openGoogleLink } from './via.js';
 
 const $ = (id) => document.getElementById(id);
 const STALE_MS = 30_000;
@@ -345,7 +346,7 @@ $('rider-route').onclick = () => {
 };
 
 // ── 導航 ──────────────────────────────────────────
-let plan = null; // 正在選路線 { dest, routes, selected }
+let plan = null; // 正在選路線 { dest, stops, routes, selected }
 let trip = null; // 正在導航 { dest, nav, replanAt }
 
 const placeButton = (place) => {
@@ -380,6 +381,15 @@ $('search-form').onsubmit = async (e) => {
   $('search-input').blur();
   $('places').replaceChildren();
   $('search-status').textContent = '搜尋中…';
+  const link = googleLink(q);
+  if (link) {
+    const place = await openGoogleLink(link).catch(() => null);
+    if ($('search-input').value.trim() !== q || !$('search').open) return;
+    if (!place) return void ($('search-status').textContent = '讀不到這個連結。改用地點名稱搜尋看看。');
+    $('search').close();
+    const { stops, ...dest } = place;
+    return openPlan(dest, { stops, fromGoogle: true });
+  }
   try {
     const places = await searchPlaces(q, myFix);
     if ($('search-input').value.trim() !== q) return;
@@ -390,9 +400,10 @@ $('search-form').onsubmit = async (e) => {
   }
 };
 
-async function openPlan(dest) {
+async function openPlan(dest, { stops = [], fromGoogle = false } = {}) {
   endTrip();
-  plan = { dest, routes: [], selected: 0 };
+  plan = { dest, stops, fromGoogle, routes: [], selected: 0 };
+  $('via-input').value = '';
   $('plan').hidden = false;
   $('plan-name').textContent = dest.name;
   $('plan-google').href =
@@ -407,10 +418,11 @@ async function loadPlan() {
   if (!myFix) return void ($('plan-status').textContent = '還沒有你的位置，等收到 GPS 後再試一次。');
   $('plan-status').textContent = '正在比較哪條最快…';
   try {
-    const routes = await planRoutes(myFix, mine.dest);
+    const routes = await planRoutes(myFix, mine.dest, { vias: mine.stops });
     if (plan !== mine) return;
     Object.assign(mine, { routes, selected: 0 });
-    $('plan-status').textContent = '';
+    for (const r of routes) r.vias = mine.stops;
+    $('plan-status').textContent = mine.fromGoogle ? 'Google 連結沒有寫走哪條路。想照它走，在下面填「途經」。' : '';
     drawPlan(true);
   } catch (e) {
     if (plan !== mine) return;
@@ -421,6 +433,37 @@ async function loadPlan() {
       }[e.message] ?? '路線規劃失敗，確認有網路後再試一次。';
   }
 }
+$('via-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const mine = plan;
+  const text = $('via-input').value.trim();
+  if (!mine || !text || mine.busy) return;
+  $('via-input').blur();
+  if (!myFix) return void ($('plan-status').textContent = '還沒有你的位置，等收到 GPS 後再試一次。');
+  mine.busy = true;
+  $('plan-status').textContent = `正在規劃途經 ${text} 的路線…`;
+  let message;
+  try {
+    const { vias: found, missing } = await findVias(text, myFix, mine.dest);
+    const vias = await dropDetours(myFix, found, mine.dest);
+    message = missing.length ? `找不到順路的「${missing.join('」「')}」，換個寫法試試，例如「台17線」。` : '';
+    if (vias.length) {
+      const [route] = await planRoutes(myFix, mine.dest, { vias });
+      if (plan !== mine) return;
+      Object.assign(route, { vias, label: '照你填的走' });
+      mine.routes = [route, ...mine.routes.filter((r) => !r.label)].slice(0, 3);
+      mine.selected = 0;
+      drawPlan(true);
+    }
+  } catch (err) {
+    message = /^no_/.test(err.message)
+      ? '照這樣走會經過機車不能走的路段，找不到替代走法。少填一條路再試。'
+      : '路線規劃失敗，確認有網路後再試一次。';
+  } finally {
+    mine.busy = false;
+  }
+  if (plan === mine) $('plan-status').textContent = message;
+};
 function drawPlan(fit = false) {
   const { dest, routes, selected } = plan;
   $('plan-start').disabled = !routes.length;
@@ -431,6 +474,11 @@ function drawPlan(fit = false) {
       time.textContent = formatDuration(r.secs);
       far.textContent = formatDistance(r.length);
       btn.append(time, far);
+      if (r.label) {
+        const label = document.createElement('small');
+        label.textContent = r.label;
+        btn.append(document.createElement('br'), label);
+      }
       btn.setAttribute('aria-pressed', i === selected);
       btn.onclick = () => {
         plan.selected = i;
@@ -502,8 +550,15 @@ async function replan(fix) {
   if (Date.now() < mine.replanAt) return;
   mine.replanAt = Date.now() + 10_000;
   try {
-    const [route] = await planRoutes(fix, mine.dest, { rounds: 2 });
+    const { route: old, pos } = mine.nav;
+    const vias = viasAhead(old, old.vias ?? [], pos, fix, mine.dest);
+    const [route] = await planRoutes(fix, mine.dest, { rounds: 2, vias }).catch((e) => {
+      // 途經點過不去：先帶到目的地再說
+      if (vias.length && /^no_/.test(e.message)) return planRoutes(fix, mine.dest, { rounds: 2 });
+      throw e;
+    });
     if (trip !== mine) return;
+    route.vias ??= vias;
     const { replanAt } = mine;
     startTrip(mine.dest, route);
     trip.replanAt = replanAt;
