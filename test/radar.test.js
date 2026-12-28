@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { Radar } from '../public/js/radar.js';
+import { Radar, cameraSpeech } from '../public/js/radar.js';
 import { angleDiff, bearing, distance } from '../public/js/geo.js';
 
 const data = JSON.parse(await readFile(new URL('../data/cameras.json', import.meta.url)));
@@ -22,14 +22,14 @@ test('接近測速點只播報一次，通過後解除', () => {
   const steps = rideNorth(new Radar({ points: [cam()] }));
   const ev = eventsOf(steps, 'camera');
   assert.equal(ev.length, 1);
-  assert.ok(ev[0].dist <= 300 && ev[0].dist > 270, `在 ${ev[0].dist} 公尺提醒`);
+  assert.ok(ev[0].dist <= 500 && ev[0].dist > 470, `在 ${ev[0].dist} 公尺提醒`);
   assert.equal(steps.at(-1).camera, null);
 });
 
-test('不管車速多少，都在 300 公尺內才提醒', () => {
+test('不管車速多少，都在 500 公尺內才提醒', () => {
   for (const kmh of [30, 70, 100]) {
     const ev = eventsOf(rideNorth(new Radar({ points: [cam()] }), { kmh }), 'camera');
-    assert.ok(ev[0].dist <= 300 && ev[0].dist > 300 - kmh / 3.6, `${kmh} km/h 在 ${ev[0].dist} 公尺`);
+    assert.ok(ev[0].dist <= 500 && ev[0].dist > 500 - kmh / 3.6, `${kmh} km/h 在 ${ev[0].dist} 公尺`);
   }
 });
 
@@ -65,9 +65,9 @@ test('超速：只在測速點前判斷，有容許值與重複間隔', () => {
   assert.equal(run(64, 5).length, 0);
   assert.equal(run(60, 0).length, 0);
   assert.equal(run(90, 0, 0).length, 0); // 沒有速限資料
-  const ev = run(72, 5); // 300 公尺約 15 秒，每 8 秒一次
-  assert.equal(ev.length, 2);
-  assert.ok(ev.every((e) => e.limit === 60 && e.m >= -300 && e.m <= 0));
+  const ev = run(72, 5); // 500 公尺約 25 秒，每 8 秒一次
+  assert.equal(ev.length, 4);
+  assert.ok(ev.every((e) => e.limit === 60 && e.m >= -500 && e.m <= 0));
   assert.equal(eventsOf(rideNorth(new Radar(), { kmh: 120 }), 'over').length, 0);
 });
 
@@ -118,4 +118,18 @@ test('幾何計算', () => {
   assert.ok(Math.abs(distance(25.0339, 121.5645, 22.6117, 120.3003) - 297_500) < 3000); // 台北 101 → 高雄 85
   assert.ok(Math.abs(bearing(24, 121, 24, 122) - 90) < 0.5);
   assert.equal(angleDiff(350, 10), 20);
+});
+
+test('播報內容：什麼設備、速限多少；同地點兩種都唸，沒有速限不亂報', () => {
+  const say = (points) => cameraSpeech(eventsOf(rideNorth(new Radar({ points })), 'camera')[0]);
+  assert.equal(say([cam({ type: 2, limit: 60 })]), '前方 500 公尺，科技執法，速限 60');
+  assert.equal(say([cam({ type: 2, limit: 0 })]), '前方 500 公尺，科技執法，速限請看路標');
+  // 遠的那支晚幾公尺才進入範圍，也要一起唸
+  assert.equal(say([cam({ limit: 50 }), cam({ lat: 24 + 40 * M, type: 1, limit: 0 })]), '前方 500 公尺，固定測速和闖紅燈照相，速限 50');
+});
+
+test('兩個測速點很近時，第二個一樣在 500 公尺前就播報', () => {
+  const ev = eventsOf(rideNorth(new Radar({ points: [cam(), cam({ lat: 24 + 300 * M, limit: 60 })] })), 'camera');
+  assert.deepEqual(ev.map((e) => e.camera.limit), [50, 60]);
+  assert.ok(ev.every((e) => e.dist > 470));
 });

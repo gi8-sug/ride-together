@@ -226,10 +226,7 @@ dialog::backdrop { background: #0007; }
 @media (prefers-color-scheme: dark) { #messages li:not(.mine) small { color: var(--muted); } }
 #quick { display: flex; flex-wrap: wrap; gap: 8px; }
 @media (max-height: 700px) { #quick { flex-wrap: nowrap; overflow-x: auto; margin: 0 -16px; padding: 0 16px; } #quick button { flex: none; } }
-#quick button, .options button { min-height: 48px; padding: 4px 15px; border-radius: 10px; border: 1.5px solid var(--line); background: var(--paper); font-weight: 600; }
-.options { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
-.options button { min-width: 56px; }
-.options button[aria-pressed=true] { background: var(--sign); border-color: var(--sign); color: #fff; }
+#quick button { min-height: 48px; padding: 4px 15px; border-radius: 10px; border: 1.5px solid var(--line); background: var(--paper); font-weight: 600; }
 fieldset { border: 0; margin: 0; padding: 0; }
 legend { font-weight: 700; padding: 0 0 8px; }
 .switch { display: flex; align-items: center; gap: 12px; min-height: 48px; font-weight: 600; }

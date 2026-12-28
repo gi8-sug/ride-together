@@ -9,7 +9,14 @@ export const CAMERA_LABELS = ['固定測速', '闖紅燈照相', '科技執法',
 
 const cellKey = (lat, lng) => `${Math.floor(lat / CELL)},${Math.floor(lng / CELL)}`;
 
-const ALERT_M = 300;
+const ALERT_M = 500;
+const SAME_SPOT_M = 60;
+const ASIDE_M = 150; // 偏離行進方向這麼多的，是旁邊另一條路上的
+
+/** 唸出來的提醒：多遠、什麼設備、速限多少 */
+export const cameraSpeech = ({ camera, types, dist }) =>
+  `前方 ${Math.max(50, Math.round(dist / 50) * 50)} 公尺，${types.map((t) => CAMERA_LABELS[t]).join('和')}，`
+  + (camera.limit ? `速限 ${camera.limit}` : '速限請看路標');
 
 export class Radar {
   constructor({ points = [], sections = [] } = {}) {
@@ -30,7 +37,7 @@ export class Radar {
       if (c.limit) continue;
       for (const o of this.#nearby(c.lat, c.lng)) {
         const sameWay = c.brg < 0 || o.brg < 0 || angleDiff(c.brg, o.brg) <= 50;
-        if (o.limit && sameWay && distance(c.lat, c.lng, o.lat, o.lng) < 60) {
+        if (o.limit && sameWay && distance(c.lat, c.lng, o.lat, o.lng) < SAME_SPOT_M) {
           c.limit = o.limit;
           break;
         }
@@ -88,24 +95,36 @@ export class Radar {
       if (d > ALERT_M) continue;
       if (c.brg >= 0 && angleDiff(c.brg, hdg) > 50) continue; // 拍對向的
       const off = angleDiff(bearing(lat, lng, c.lat, c.lng), hdg);
-      if (off <= 30 || (d < 80 && off <= 60)) ahead.push({ c, d });
+      const aside = d * Math.sin((off * Math.PI) / 180);
+      if ((off <= 30 && aside <= ASIDE_M) || (d < 80 && off <= 60)) ahead.push({ c, d });
     }
     if (!ahead.length) {
       this.active = null;
       return null;
     }
     ahead.sort((a, b) => a.d - b.d);
-    const { c, d } = ahead[0];
-    this.active = c;
-
+    // 每支進入範圍就播報，不等過了前一支；畫面顯示最近的
     this.announced = this.announced.filter((a) => t - a.t < REPEAT_MS);
-    const said = this.announced.find((a) => distance(a.lat, a.lng, c.lat, c.lng) < 60);
-    if (said) said.t = t;
-    else {
-      this.announced.push({ lat: c.lat, lng: c.lng, t });
-      events.push({ type: 'camera', camera: c, dist: d });
+    for (const { c, d } of ahead) {
+      const said = this.announced.find((a) => distance(a.lat, a.lng, c.lat, c.lng) < SAME_SPOT_M);
+      if (said) said.t = t;
+      else {
+        this.announced.push({ lat: c.lat, lng: c.lng, t });
+        events.push({ type: 'camera', camera: c, types: this.#typesAt(c, hdg), dist: d });
+      }
     }
-    return { ...c, dist: d };
+    const { c, d } = ahead[0];
+    this.active = { ...c, types: this.#typesAt(c, hdg) };
+    return { ...this.active, dist: d };
+  }
+
+  /** 同一個地點常同時有測速、闖紅燈或科技執法 */
+  #typesAt(c, hdg) {
+    const types = new Set([c.type]);
+    for (const o of this.#nearby(c.lat, c.lng)) {
+      if (distance(c.lat, c.lng, o.lat, o.lng) < SAME_SPOT_M && (o.brg < 0 || angleDiff(o.brg, hdg) <= 50)) types.add(o.type);
+    }
+    return [...types];
   }
 
   #updateSection({ lat, lng, spd, hdg, t }, events) {

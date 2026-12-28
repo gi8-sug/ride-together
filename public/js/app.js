@@ -1,5 +1,5 @@
 import { angleDiff, bearing, distance, formatAge, formatDistance } from './geo.js';
-import { CAMERA_LABELS, Radar } from './radar.js';
+import { CAMERA_LABELS, Radar, cameraSpeech } from './radar.js';
 import { RideMap, colorOf, initialOf } from './map.js';
 import { Net } from './net.js';
 import { inApp } from './inapp.js';
@@ -11,6 +11,7 @@ import { findChoices, findVias, googleLink, openGoogleLink, ownVias } from './vi
 
 const $ = (id) => document.getElementById(id);
 const STALE_MS = 30_000;
+const OVER_KMH = 5; // GPS 車速會跳，超過速限 5 公里才算超速
 const QUICK = ['雞巴勒慢一點', '等我一下', '我要加油', '停車休息', '前面有狀況，小心', '跟上了', '我到了', '你們在哪？'];
 const ERRORS = {
   room_not_found: '找不到這個車隊。確認一下代碼，或請朋友重新傳邀請連結。',
@@ -27,7 +28,7 @@ const store = {
     try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* 無痕模式 */ }
   },
 };
-const settings = { tolerance: 5, voice: true, read: true, ...store.get('settings') };
+const settings = { voice: true, read: true, ...store.get('settings') };
 const saveSettings = () => store.set('settings', settings);
 let key = store.get('key');
 if (!key) {
@@ -665,7 +666,7 @@ function onPosition({ coords, timestamp }) {
   myFix = fix;
   if (Date.now() - lastSent >= 950) sendFix();
   $('speed').textContent = Math.round(fix.spd);
-  if (usable) showRadar(radar.update(fix, { tolerance: settings.tolerance }));
+  if (usable) showRadar(radar.update(fix, { tolerance: OVER_KMH }));
   if (usable && trip) guide(fix);
   const me = members.get(myId);
   if (me) drawRider(me);
@@ -703,7 +704,7 @@ function showRadar({ camera, section, limit, over, events }) {
   if (camera) {
     setSign($('alert-limit'), camera.limit);
     $('alert-limit').hidden = !camera.limit;
-    $('alert-title').textContent = CAMERA_LABELS[camera.type];
+    $('alert-title').textContent = camera.types.map((t) => CAMERA_LABELS[t]).join('、');
     $('alert-desc').textContent = camera.desc;
     $('alert-dist').textContent = formatDistance(camera.dist);
   } else if (section) {
@@ -717,8 +718,7 @@ function showRadar({ camera, section, limit, over, events }) {
   for (const e of events) {
     let text;
     if (e.type === 'camera') {
-      const lim = e.camera.limit ? `，速限 ${e.camera.limit}` : '';
-      text = `前方 ${Math.max(50, Math.round(e.dist / 50) * 50)} 公尺，${CAMERA_LABELS[e.camera.type]}${lim}`;
+      text = cameraSpeech(e);
       voice.beep(1, 880);
     } else if (e.type === 'section-start') text = `進入區間測速，速限 ${e.limit}`;
     else if (e.type === 'section-end') text = `區間測速結束，平均 ${Math.round(e.avg)} 公里`;
@@ -843,21 +843,6 @@ $('room-btn').onclick = async () => {
   }
 };
 
-function options(node, values, prop, label) {
-  const draw = () => [...node.children].forEach((b, i) => b.setAttribute('aria-pressed', settings[prop] === values[i]));
-  for (const v of values) {
-    const b = document.createElement('button');
-    b.textContent = label(v);
-    b.onclick = () => {
-      settings[prop] = v;
-      saveSettings();
-      draw();
-    };
-    node.append(b);
-  }
-  draw();
-}
-options($('tolerance-options'), [0, 5, 10], 'tolerance', (v) => (v ? `+${v}` : '一超過就警告'));
 $('speech-test').onclick = () => {
   $('speech-status').textContent = '準備中…';
   speak('有聽到這句話，就代表語音正常');
