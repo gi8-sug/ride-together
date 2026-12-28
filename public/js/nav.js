@@ -1,12 +1,13 @@
 // 路線規劃與逐步導航。路線：Valhalla（FOSSGIS），地點搜尋：OpenStreetMap 資料。
 import { distance } from './geo.js';
 
-const ROUTE_URL = 'https://valhalla1.openstreetmap.de/route';
+const API = 'https://valhalla1.openstreetmap.de';
 // 機車不能走國道、快速公路與高架。路線服務不完全懂台灣的規定，拿到路線後要自己逐段檢查。
-const BANNED =
-  /國道|高速公路|中山高|快速|高架|環快|環東大道|中投公路|交流道|^(台|臺)?(2己|61|62|63|64|65|66|68|72|74|76|78|82|84|86|88)[甲乙丙]?線?$/;
+const BANNED = /國道|高速公路|中山高|快速(公路|道路)|高架|環快|環東大道|中投公路|交流道/;
 export const isBanned = (names = []) => names.some((n) => BANNED.test(n));
-const SCOOTER_MAX_M = 180_000; // 路線服務的機車模式最遠 200 公里
+// 快速公路的主線（禁行）和旁邊的平面側車道（可以騎）編號相同，只看編號分不出來
+const EXPRESS_REF = /^(台|臺)?(2己|61|62|63|64|65|66|68|72|74|76|78|82|84|86|88)[甲乙丙]?線?$/;
+export const isUnsure = (names = []) => names.some((n) => EXPRESS_REF.test(n));
 
 // ── 路線 ──────────────────────────────────────────
 export function decodeShape(str) {
@@ -48,7 +49,11 @@ const MOVES = {
 
 /** 有正式路名就用路名；只有編號時補成「台1線」「縣道 107」 */
 export function streetName(names = []) {
-  const named = names.find((n) => !/^\d+[甲乙丙丁]?$/.test(n));
+  // 能走到這裡的都是平面道路。直接唸「台61線」會讓人騎上主線
+  const express = names.find((n) => EXPRESS_REF.test(n));
+  const road = names.find((n) => !/^(台|臺)?\d+[甲乙丙丁]?線?$/.test(n));
+  if (express && !road) return `${/^\d/.test(express) ? `台${express}線` : express}側車道`;
+  const named = road ?? names.find((n) => !/^\d+[甲乙丙丁]?$/.test(n));
   if (named || !names.length) return named;
   return names[0].length >= 3 && /^\d{3}/.test(names[0]) ? `縣道 ${names[0]}` : `台${names[0]}線`;
 }
@@ -80,49 +85,129 @@ export function buildRoute(trip) {
   return { points, cum, steps, times, length, secs };
 }
 
-const bannedParts = (trip) => trip.legs[0].maneuvers.filter((m) => m.highway || isBanned(m.street_names));
-
-async function request(start, to, alternates, exclude) {
-  const far = distance(start.lat, start.lon, to.lat, to.lng) > SCOOTER_MAX_M;
-  const costing = far ? 'motorcycle' : 'motor_scooter';
-  const options = costing === 'motor_scooter' ? { top_speed: 70, use_primary: 0.8 } : { use_highways: 0, use_trails: 0 };
-  const query = {
-    locations: [start, { lat: to.lat, lon: to.lng }],
-    costing, costing_options: { [costing]: options }, alternates, units: 'kilometers', language: 'en-US',
-    ...(exclude.length && { exclude_locations: exclude }),
-  };
-  const res = await fetch(`${ROUTE_URL}?json=${encodeURIComponent(JSON.stringify(query))}`, {
-    signal: AbortSignal.timeout(20_000),
+// 免費服務限制每秒一次，所有請求排隊送
+let lastCall = 0;
+async function call(path, body) {
+  const wait = lastCall + 1050 - Date.now();
+  lastCall = Date.now() + Math.max(0, wait);
+  if (wait > 0) await new Promise((ok) => setTimeout(ok, wait));
+  // 內容用純文字格式送，瀏覽器就不必先多問一次能不能送
+  const res = await fetch(`${API}/${path}`, {
+    method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(20_000),
   });
   if (res.status === 400) throw new Error('no_route');
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = await res.json();
-  return [data.trip, ...(data.alternates ?? []).map((a) => a.trip)];
+  return res.json();
 }
 
-/** 回傳 1～3 條路線，都不含機車禁行的國道／快速道路 */
-export async function planRoutes(from, to, { alternates = 2 } = {}) {
+/** 找出禁行路段，回傳 [[起點索引, 終點索引], …]；空的代表整條都能騎 */
+async function bannedParts(trip, points) {
+  const out = [];
+  for (const m of trip.legs[0].maneuvers) {
+    const [i, j] = [m.begin_shape_index, m.end_shape_index];
+    if (m.highway || isBanned(m.street_names)) out.push([i, j]);
+    // 只有編號：查這一段每一小截的道路等級，主線是 trunk，側車道是 primary 以下
+    else if (isUnsure(m.street_names)) {
+      for (const [a, b] of await mainLineParts(points.slice(i, j + 1))) out.push([i + a, i + b]);
+    }
+  }
+  return out;
+}
+
+async function mainLineParts(shape) {
+  const out = [];
+  // 每次最多查約 100 公里
+  let from = 0;
+  while (from < shape.length - 1) {
+    let to = from + 1;
+    for (let d = 0; to < shape.length - 1 && d < 100_000 && to - from < 1500; to++) d += distance(...shape[to], ...shape[to + 1]);
+    const base = from;
+    const part = shape.slice(from, to + 1);
+    from = to;
+    const { edges = [] } = await call('trace_attributes', {
+      shape: part.map(([lat, lon]) => ({ lat, lon })), costing: 'motorcycle', shape_match: 'walk_or_snap',
+      filters: { action: 'include', attributes: ['edge.names', 'edge.road_class', 'edge.begin_shape_index', 'edge.end_shape_index'] },
+    });
+    for (const e of edges) {
+      const express = e.road_class === 'motorway' || (e.road_class === 'trunk' && isUnsure(e.names));
+      if (express || isBanned(e.names)) out.push([base + e.begin_shape_index, base + e.end_shape_index]);
+    }
+  }
+  return out;
+}
+
+const MAX_EXCLUDE = 50; // 服務上限
+/** 在禁行路段上每隔一段取一點，請服務別走那裡 */
+function excludePoints(points, parts) {
+  const pts = [];
+  for (const [from, to] of parts) {
+    let since = Infinity;
+    for (let i = from + 1; i <= to; i++) {
+      since += distance(...points[i - 1], ...points[i]);
+      if (since < 1500) continue;
+      since = 0;
+      pts.push({ lat: (points[i - 1][0] + points[i][0]) / 2, lon: (points[i - 1][1] + points[i][1]) / 2 });
+    }
+  }
+  return pts;
+}
+
+/** 快路線裡能騎的長路段，各取中間一點當必經點，讓新路線留在同一條走廊 */
+function keepPoints(points, parts) {
+  const gaps = [];
+  let from = 0;
+  for (const [a, b] of [...parts, [points.length - 1, 0]]) {
+    let length = 0;
+    for (let i = from + 1; i <= a; i++) length += distance(...points[i - 1], ...points[i]);
+    if (length > 6000) gaps.push({ from, to: a, length });
+    from = Math.max(from, b);
+  }
+  return gaps
+    .sort((x, y) => y.length - x.length).slice(0, 4).sort((x, y) => x.from - y.from)
+    .map((g) => {
+      let d = 0;
+      let i = g.from + 1;
+      for (; i < g.to && d < g.length / 2; i++) d += distance(...points[i - 1], ...points[i]);
+      return { lat: points[i][0], lon: points[i][1], type: 'through' };
+    });
+}
+const thin = (pts, max) => (pts.length <= max ? pts : Array.from({ length: max }, (_, i) => pts[Math.floor((i * pts.length) / max)]));
+
+/** 回傳 1～3 條機車能走的路線，最快的排第一 */
+export async function planRoutes(from, to, { rounds = 4 } = {}) {
   const start = { lat: from.lat, lon: from.lng };
   // 騎行中重新規劃：告訴它目前方向，避免叫人原地迴轉
   if (from.spd > 10 && from.hdg !== null) Object.assign(start, { heading: Math.round(from.hdg) % 360, heading_tolerance: 60 });
-  const exclude = [];
-  for (let round = 0; round < 5; round++) {
-    if (round) await new Promise((ok) => setTimeout(ok, 1100)); // 免費服務限制每秒一次
-    const trips = await request(start, to, alternates, exclude);
-    const legal = trips.filter((t) => !bannedParts(t).length);
-    if (legal.length) return legal.map(buildRoute);
-    // 每條都經過禁行路段：把那些路段封起來，再問一次
-    for (const m of bannedParts(trips[0])) {
-      const shape = decodeShape(trips[0].legs[0].shape).slice(m.begin_shape_index, m.end_shape_index + 1);
-      for (const f of [0.25, 0.5, 0.75]) {
-        const i = Math.min(shape.length - 2, Math.floor((shape.length - 1) * f));
-        const [a, b] = [shape[i], shape[i + 1]];
-        exclude.push({ lat: (a[0] + b[0]) / 2, lon: (a[1] + b[1]) / 2 });
-      }
+  const legal = new Map(); // 路線形狀 → 路線
+  let exclude = [];
+  let keep = [];
+  for (let round = 0; round < rounds; round++) {
+    const data = await call('route', {
+      locations: [start, ...keep, { lat: to.lat, lon: to.lng }],
+      costing: 'motorcycle', costing_options: { motorcycle: { use_highways: 0, use_trails: 0 } },
+      ...(!keep.length && { alternates: 2 }), units: 'kilometers', language: 'en-US',
+      ...(exclude.length && { exclude_locations: exclude }),
+    }).catch((e) => {
+      if (legal.size) return null; // 已經有能走的路線，後面失敗就算了
+      throw e;
+    });
+    if (!data) break;
+    const trips = [data.trip, ...(data.alternates ?? []).map((a) => a.trip)].sort((a, b) => a.summary.time - b.summary.time);
+    let blocked = null;
+    for (const trip of trips) {
+      const points = decodeShape(trip.legs[0].shape);
+      const parts = await bannedParts(trip, points);
+      if (!parts.length) legal.set(trip.legs[0].shape, trip);
+      else blocked ??= { trip, points, parts };
     }
-    exclude.splice(0, exclude.length - 45); // 服務上限 50 個
+    const best = Math.min(...[...legal.values()].map((t) => t.summary.time));
+    // 最快的那條有禁行路段：保留能騎的部分，只繞開那幾段再問一次
+    if (!blocked || blocked.trip.summary.time > best * 0.97) break;
+    exclude = thin([...exclude, ...excludePoints(blocked.points, blocked.parts)], MAX_EXCLUDE);
+    keep = keepPoints(blocked.points, blocked.parts);
   }
-  throw new Error('no_legal_route');
+  if (!legal.size) throw new Error('no_legal_route');
+  return [...legal.values()].sort((a, b) => a.summary.time - b.summary.time).slice(0, 3).map(buildRoute);
 }
 
 // ── 逐步導航 ──────────────────────────────────────

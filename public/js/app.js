@@ -405,7 +405,7 @@ async function loadPlan() {
   mine.routes = [];
   drawPlan();
   if (!myFix) return void ($('plan-status').textContent = '還沒有你的位置，等收到 GPS 後再試一次。');
-  $('plan-status').textContent = '規劃路線中…';
+  $('plan-status').textContent = '正在比較哪條最快…';
   try {
     const routes = await planRoutes(myFix, mine.dest);
     if (plan !== mine) return;
@@ -502,7 +502,7 @@ async function replan(fix) {
   if (Date.now() < mine.replanAt) return;
   mine.replanAt = Date.now() + 10_000;
   try {
-    const [route] = await planRoutes(fix, mine.dest, { alternates: 0 });
+    const [route] = await planRoutes(fix, mine.dest, { rounds: 2 });
     if (trip !== mine) return;
     const { replanAt } = mine;
     startTrip(mine.dest, route);

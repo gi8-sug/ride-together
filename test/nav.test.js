@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Navigator, buildRoute, decodeShape, formatDuration, isBanned, planRoutes, streetName } from '../public/js/nav.js';
+import { Navigator, buildRoute, decodeShape, formatDuration, isBanned, isUnsure, planRoutes, streetName } from '../public/js/nav.js';
 import { rankPlaces } from '../public/js/places.js';
 
 const M = 1 / 111_195;
@@ -101,35 +101,77 @@ test('時間格式', () => {
   assert.equal(formatDuration(3900), '1 小時 5 分');
 });
 
-test('台灣禁行規定：機車不走國道、快速道路、高架', () => {
-  for (const n of ['國道1號', '中山高速公路', '新北環河快速道路', '新北環快／重翠大橋', '建國高架道路', '台61線', '64', '台63線', '草屯一交流道']) {
+test('台灣禁行規定：機車不走國道、快速公路、高架', () => {
+  for (const n of ['國道1號', '中山高速公路', '新北環河快速道路', '新北環快／重翠大橋', '建國高架道路', '西部濱海快速公路', '草屯一交流道']) {
     assert.ok(isBanned([n]), n);
   }
-  for (const n of ['台1線', '台9丁線', '台15線', '161', '市民大道一段', '環河南路', '106', '台6線']) assert.ok(!isBanned([n]), n);
+  for (const n of ['台1線', '台9丁線', '台15線', '西部濱海公路', '快速路六段', '市民大道一段', '環河南路']) assert.ok(!isBanned([n]), n);
+  // 主線和側車道編號相同，要再查道路等級
+  for (const n of ['61', '台61線', '台64線', '台74甲線']) assert.ok(isUnsure([n]) && !isBanned([n]), n);
+  for (const n of ['161', '台6線', '台16線', '106']) assert.ok(!isUnsure([n]), n);
 });
 
-test('只有合法的路線會被採用，禁行路段會封起來重新規劃', async (t) => {
-  const freeway = structuredClone(trip);
-  freeway.legs[0].maneuvers[2].street_names = ['1', '國道1號'];
-  freeway.legs[0].maneuvers[2].end_shape_index = 3;
+/** 假的路線服務：依序回覆 route，trace_attributes 用 roadClass 回答 */
+function fakeService(t, replies, roadClass) {
   const asked = [];
-  const replies = [{ trip: freeway }, { trip: freeway, alternates: [{ trip }] }];
-  t.mock.method(globalThis, 'fetch', async (url) => {
-    asked.push(JSON.parse(new URL(url).searchParams.get('json')));
+  t.mock.method(globalThis, 'fetch', async (url, { body }) => {
+    const q = JSON.parse(body);
+    if (url.endsWith('/trace_attributes')) {
+      return Response.json({ edges: [{ names: ['61'], road_class: roadClass, begin_shape_index: 0, end_shape_index: q.shape.length - 1 }] });
+    }
+    asked.push(q);
     return Response.json(replies[asked.length - 1]);
   });
-  const routes = await planRoutes({ lat: 24, lng: 121, spd: 0, hdg: null }, { lat: 24.02, lng: 121 });
-  assert.equal(routes.length, 1);
+  return asked;
+}
+const variant = (time, names) => {
+  const v = structuredClone(trip);
+  v.legs[0].maneuvers.forEach((m, i, all) => (m.end_shape_index = all[i + 1]?.begin_shape_index ?? m.begin_shape_index));
+  if (names) v.legs[0].maneuvers[2].street_names = names;
+  v.legs[0].maneuvers[0].time = time;
+  v.legs[0].shape += time % 2 ? '' : '??'; // 讓每條路線形狀不同
+  v.summary = { time };
+  return v;
+};
+const A = { lat: 24, lng: 121, spd: 0, hdg: null };
+const B = { lat: 24.02, lng: 121 };
+
+test('合法的路線依時間排序，最快的排第一', async (t) => {
+  const asked = fakeService(t, [{ trip: variant(501), alternates: [{ trip: variant(400) }] }]);
+  const routes = await planRoutes(A, B);
+  assert.equal(asked.length, 1);
+  assert.equal(routes.length, 2);
+  assert.ok(routes[0].secs < routes[1].secs);
+});
+
+test('最快的走國道：保留能騎的部分繞開國道，不會直接拿慢的交差', async (t) => {
+  const asked = fakeService(t, [
+    { trip: variant(901), alternates: [{ trip: variant(300, ['1', '國道1號']) }] },
+    { trip: variant(402) },
+  ]);
+  const routes = await planRoutes(A, B);
   assert.equal(asked.length, 2);
-  assert.equal(asked[0].exclude_locations, undefined);
-  assert.equal(asked[1].exclude_locations.length, 3);
-  assert.equal(asked[0].costing, 'motor_scooter');
+  assert.ok(asked[1].exclude_locations.length >= 1);
+  assert.deepEqual(routes.map((r) => r.times[1][1]), [402, 901]);
+});
+
+test('編號 61：側車道可以騎，主線不行', async (t) => {
+  fakeService(t, [{ trip: variant(300, ['61']) }], 'primary');
+  const [side] = await planRoutes(A, B);
+  assert.equal(side.steps[0].text, '右轉進入台61線側車道');
+  t.mock.restoreAll();
+  fakeService(t, [{ trip: variant(300, ['61']) }, { trip: variant(401) }], 'trunk');
+  const routes = await planRoutes(A, B);
+  assert.equal(routes.length, 1);
+  assert.equal(routes[0].times[1][1], 401);
 });
 
 test('路名：優先用路名，只有編號時補成看得懂的說法', () => {
   assert.equal(streetName(['1', '台1線']), '台1線');
   assert.equal(streetName(['1甲']), '台1甲線');
   assert.equal(streetName(['107']), '縣道 107');
+  assert.equal(streetName(['61', '台61線']), '台61線側車道');
+  assert.equal(streetName(['西部濱海公路', '61']), '西部濱海公路');
   assert.equal(streetName([]), undefined);
 });
 
