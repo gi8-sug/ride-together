@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { googleLink, parseGoogleUrl, parseVia, pickVias, roadRefs } from '../public/js/via.js';
+import { googleLink, ownVias, parseGoogleUrl, parseVia, pickVias, roadRefs, sameWay } from '../public/js/via.js';
 
 test('途經：看得懂 Google 的寫法', () => {
   assert.deepEqual(parseVia('途經 西部濱海公路/台17線'), ['西部濱海公路', '台17線']);
@@ -55,4 +55,17 @@ test('Google 分享連結：目的地、停靠點', () => {
   assert.deepEqual(parseGoogleUrl('https://maps.google.com/?q=24.1,120.6'), { name: 'Google 地圖選的地點', lat: 24.1, lng: 120.6, stops: [] });
   assert.deepEqual(parseGoogleUrl('https://www.google.com/maps/dir/?api=1&destination=A'), { query: 'A' });
   assert.equal(parseGoogleUrl('https://www.google.com/maps/@24,120,9z'), null);
+});
+
+test('長途走法：幾乎重疊的算同一條，選定的路線留下自己的途經點', () => {
+  const make = (lng) => {
+    const points = Array.from({ length: 200 }, (_, i) => [24 + i * 0.005, lng]);
+    const cum = points.map((_, i) => i * 556);
+    return { points, cum, length: cum.at(-1) };
+  };
+  assert.ok(sameWay(make(120.5), make(120.51)));
+  assert.ok(!sameWay(make(120.5), make(120.7)));
+  const vias = ownVias(make(120.5));
+  assert.ok(vias.length > 5 && vias.every((v, i) => !i || v.lat > vias[i - 1].lat));
+  assert.deepEqual(ownVias({ ...make(120.5), length: 20_000 }), []);
 });

@@ -138,15 +138,21 @@ export class RideMap extends EventTarget {
     this.riders.delete(id);
   }
 
-  /** routes[0] 之外的是替代路線；fit：把整條路線放進畫面 */
+  /** 每條路線用自己的 color；點線也能選。fit：把整條路線放進畫面 */
   showRoutes(routes, selected, dest, fit) {
     this.routeLayer.clearLayers();
-    const line = (r, color, weight) =>
-      L.polyline(r.points, { color, weight, opacity: 1, interactive: false }).addTo(this.routeLayer);
-    routes.forEach((r, i) => i !== selected && line(r, '#8a97a3', 6));
+    const line = (r, color, weight, opacity = 1, interactive = false) =>
+      L.polyline(r.points, { color, weight, opacity, interactive, bubblingMouseEvents: false }).addTo(this.routeLayer);
+    const color = (r) => r.color ?? '#1a6fd4';
+    routes.forEach((r, i) => i !== selected && line(r, color(r), 4, 0.8));
     if (routes[selected]) {
       line(routes[selected], '#fff', 11);
-      line(routes[selected], '#1a6fd4', 7);
+      line(routes[selected], color(routes[selected]), 7);
+    }
+    // 看不見的粗線，手指比較好點
+    if (routes.length > 1) {
+      routes.forEach((r, i) => line(r, '#000', 26, 0, true)
+        .on('click', () => this.dispatchEvent(new CustomEvent('route', { detail: i }))));
     }
     if (dest) {
       L.marker([dest.lat, dest.lng], {
@@ -156,9 +162,11 @@ export class RideMap extends EventTarget {
     }
     if (fit && routes.length) {
       this.setFollow('free');
+      this.map.options.zoomSnap = 0.25; // 把路線盡量放大，才好跟 Google 比形狀
       this.map.fitBounds(L.latLngBounds(routes.flatMap((r) => r.points)), {
         paddingTopLeft: [40, Math.min(this.topInset() + 25, this.map.getSize().y * 0.45)], paddingBottomRight: [70, 30],
       });
+      this.map.options.zoomSnap = 1;
     }
   }
 

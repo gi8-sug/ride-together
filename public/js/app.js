@@ -5,7 +5,7 @@ import { Net } from './net.js';
 import { Voice } from './voice.js';
 import { Navigator, dropDetours, formatDuration, planRoutes, viasAhead } from './nav.js';
 import { searchPlaces } from './places.js';
-import { findVias, googleLink, openGoogleLink } from './via.js';
+import { findChoices, findVias, googleLink, openGoogleLink, ownVias } from './via.js';
 
 const $ = (id) => document.getElementById(id);
 const STALE_MS = 30_000;
@@ -206,6 +206,7 @@ async function initMap() {
     $('follow-all').classList.toggle('is-on', map.follow === 'all');
   };
   map.addEventListener('follow', showFollow);
+  map.addEventListener('route', ({ detail }) => selectRoute(detail));
   map.addEventListener('pick', ({ detail }) => openPlan({ name: '地圖上選的點', lat: detail.lat, lng: detail.lng }));
   map.addEventListener('rider', ({ detail }) => openRider(detail));
   showFollow();
@@ -346,9 +347,14 @@ $('rider-route').onclick = () => {
 };
 
 // ── 導航 ──────────────────────────────────────────
+const ROUTE_COLORS = ['#1a6fd4', '#d9480f', '#8b2fc9', '#0f7a5a', '#a16207'];
 let plan = null; // 正在選路線 { dest, stops, routes, selected }
 let trip = null; // 正在導航 { dest, nav, replanAt }
 
+const remember = (place) => {
+  const recent = store.get('recent', []).filter((r) => r.name !== place.name || r.area !== place.area);
+  store.set('recent', [place, ...recent].slice(0, 5));
+};
 const placeButton = (place) => {
   const li = document.createElement('li');
   const btn = document.createElement('button');
@@ -359,8 +365,7 @@ const placeButton = (place) => {
   btn.append(name, area, far);
   btn.onclick = () => {
     $('search').close();
-    const recent = store.get('recent', []).filter((r) => r.name !== place.name || r.area !== place.area);
-    store.set('recent', [place, ...recent].slice(0, 5));
+    remember(place);
     openPlan(place);
   };
   li.append(btn);
@@ -389,7 +394,8 @@ $('search-form').onsubmit = async (e) => {
     if (!place.query) {
       $('search').close();
       const { stops, ...dest } = place;
-      return openPlan(dest, { stops, fromGoogle: true });
+      remember({ ...dest, area: '來自 Google 地圖連結' });
+      return openPlan(dest, { stops });
     }
     q = $('search-input').value = place.query; // 連結只有名稱：直接幫忙搜尋
   }
@@ -403,10 +409,11 @@ $('search-form').onsubmit = async (e) => {
   }
 };
 
-async function openPlan(dest, { stops = [], fromGoogle = false } = {}) {
+async function openPlan(dest, { stops = [] } = {}) {
   endTrip();
-  plan = { dest, stops, fromGoogle, routes: [], selected: 0 };
+  plan = { dest, stops, routes: [], selected: 0 };
   $('via-input').value = '';
+  $('via-box').open = false;
   $('plan').hidden = false;
   $('plan-name').textContent = dest.name;
   $('plan-google').href =
@@ -419,23 +426,42 @@ async function loadPlan() {
   mine.routes = [];
   drawPlan();
   if (!myFix) return void ($('plan-status').textContent = '還沒有你的位置，等收到 GPS 後再試一次。');
-  $('plan-status').textContent = '正在比較哪條最快…';
+  $('plan-status').textContent = '正在規劃路線…';
   try {
     const routes = await planRoutes(myFix, mine.dest, { vias: mine.stops });
     if (plan !== mine) return;
-    Object.assign(mine, { routes, selected: 0 });
-    for (const r of routes) r.vias = mine.stops;
-    $('plan-status').textContent = mine.fromGoogle ? 'Google 連結沒有寫走哪條路。想照它走，在下面填「途經」。' : '';
+    for (const r of routes) addRoute(mine, r);
+    $('plan-status').textContent = '';
     drawPlan(true);
+    if (mine.stops.length) return;
+    $('plan-status').textContent = '正在找其他走法…';
+    await findChoices(myFix, mine.dest, routes, (r) => {
+      addRoute(mine, r);
+      drawPlan(true);
+    }, () => plan === mine).catch(() => {}); // 找不到更多也沒關係，已經有路線可走
+    if (plan === mine && !mine.busy) $('plan-status').textContent = '';
   } catch (e) {
     if (plan !== mine) return;
     $('plan-status').textContent =
       {
         no_route: '找不到可以騎過去的路線。',
-        no_legal_route: '找不到能避開國道和快速道路的路線。可以改用 Google 地圖看看。',
+        no_legal_route: '找不到能避開國道和快速道路的路線。可以看看 Google 地圖怎麼走。',
       }[e.message] ?? '路線規劃失敗，確認有網路後再試一次。';
   }
 }
+function addRoute(mine, route) {
+  const chosen = mine.routes[mine.selected];
+  const used = new Set(mine.routes.map((r) => r.color));
+  route.color = ROUTE_COLORS.find((c) => !used.has(c)) ?? ROUTE_COLORS[0];
+  route.vias = mine.stops.length ? mine.stops : ownVias(route);
+  mine.routes = [...mine.routes, route].sort((a, b) => a.secs - b.secs);
+  mine.selected = mine.picked ? mine.routes.indexOf(chosen) : 0;
+}
+const selectRoute = (i) => {
+  if (!plan?.routes[i]) return;
+  Object.assign(plan, { selected: i, picked: true });
+  drawPlan();
+};
 $('via-form').onsubmit = async (e) => {
   e.preventDefault();
   const mine = plan;
@@ -453,9 +479,11 @@ $('via-form').onsubmit = async (e) => {
     if (vias.length) {
       const [route] = await planRoutes(myFix, mine.dest, { vias });
       if (plan !== mine) return;
-      Object.assign(route, { vias, label: '照你填的走' });
-      mine.routes = [route, ...mine.routes.filter((r) => !r.label)].slice(0, 3);
+      mine.routes = mine.routes.filter((r) => !r.custom);
       mine.selected = 0;
+      addRoute(mine, route);
+      Object.assign(route, { vias, custom: true });
+      Object.assign(mine, { selected: mine.routes.indexOf(route), picked: true });
       drawPlan(true);
     }
   } catch (err) {
@@ -473,23 +501,19 @@ function drawPlan(fit = false) {
   $('plan-routes').replaceChildren(
     ...routes.map((r, i) => {
       const btn = document.createElement('button');
-      const [time, far] = ['b', 'small'].map((t) => document.createElement(t));
-      time.textContent = formatDuration(r.secs);
+      const [swatch, road, right, far] = ['i', 'b', 'span', 'small'].map((t) => document.createElement(t));
+      btn.style.setProperty('--c', r.color);
+      road.textContent = (r.custom ? '你填的：' : '') + (r.roads.join('、') || `走法 ${i + 1}`);
       far.textContent = formatDistance(r.length);
-      btn.append(time, far);
-      if (r.label) {
-        const label = document.createElement('small');
-        label.textContent = r.label;
-        btn.append(document.createElement('br'), label);
-      }
+      right.append(`約 ${formatDuration(r.secs)}`, far);
+      btn.append(swatch, road, right);
       btn.setAttribute('aria-pressed', i === selected);
-      btn.onclick = () => {
-        plan.selected = i;
-        drawPlan();
-      };
+      btn.onclick = () => selectRoute(i);
       return btn;
     }),
   );
+  $('plan-hint').textContent = routes.length > 1
+    ? 'App 不知道路況，時間是粗估。先看 Google 哪條最快，回來點形狀一樣的那條。' : '';
   map.showRoutes(routes, selected, dest, fit);
 }
 function closePlan() {

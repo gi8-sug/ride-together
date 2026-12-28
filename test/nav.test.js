@@ -212,3 +212,9 @@ test('途經點：頭尾害人繞路的拿掉，查不到時不動', async (t) =
   assert.deepEqual(await dropDetours(A, vias, B), vias.slice(1));
   assert.deepEqual(await dropDetours(A, vias, B), vias);
 });
+
+test('途經點太多時平均取 8 個，不超過服務上限', async (t) => {
+  const asked = fakeService(t, [{ trip: variant(400) }]);
+  await planRoutes(A, B, { vias: Array.from({ length: 14 }, (_, i) => ({ lat: 24 + i / 1000, lng: 121 })) });
+  assert.equal(asked[0].locations.length, 10);
+});

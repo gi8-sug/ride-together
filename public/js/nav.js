@@ -58,6 +58,19 @@ export function streetName(names = []) {
   return names[0].length >= 3 && /^\d{3}/.test(names[0]) ? `縣道 ${names[0]}` : `台${names[0]}線`;
 }
 
+/** 這條路線主要走哪幾條省道，長的在前 */
+function mainRoads(maneuvers) {
+  const km = {};
+  let total = 0;
+  for (const m of maneuvers) {
+    total += m.length ?? 0;
+    const ref = m.street_names?.map((n) => n.match(/^(?:台|臺)?(\d{1,2}[甲乙丙丁]?)線?$/)?.[1]).find(Boolean);
+    if (ref) km[ref] = (km[ref] ?? 0) + m.length;
+  }
+  return Object.entries(km).filter(([, d]) => d > total * 0.1).sort((a, b) => b[1] - a[1]).slice(0, 3)
+    .map(([ref]) => (EXPRESS_REF.test(ref) ? `台${ref}側車道` : `台${ref}線`));
+}
+
 export function buildRoute(trip) {
   const leg = trip.legs[0];
   const points = decodeShape(leg.shape);
@@ -82,7 +95,7 @@ export function buildRoute(trip) {
   const length = cum.at(-1);
   times.push([length, secs]);
   if (steps.at(-1)?.icon !== 'arrive') steps.push({ at: length, icon: 'arrive', text: '抵達目的地' });
-  return { points, cum, steps, times, length, secs };
+  return { points, cum, steps, times, length, secs, roads: mainRoads(leg.maneuvers) };
 }
 
 // 免費服務限制每秒一次，所有請求排隊送
@@ -173,6 +186,8 @@ function keepPoints(points, parts) {
 }
 const thin = (pts, max) => (pts.length <= max ? pts : Array.from({ length: max }, (_, i) => pts[Math.floor((i * pts.length) / max)]));
 
+const MAX_VIAS = 8; // 服務上限是連起訖共 10 個點
+
 /** 回傳 1～3 條機車能走的路線，最快的排第一。vias 是一定要依序經過的點，有給就只回傳一條 */
 export async function planRoutes(from, to, { rounds = 4, vias = [] } = {}) {
   const start = { lat: from.lat, lon: from.lng };
@@ -180,7 +195,7 @@ export async function planRoutes(from, to, { rounds = 4, vias = [] } = {}) {
   if (from.spd > 10 && from.hdg !== null) Object.assign(start, { heading: Math.round(from.hdg) % 360, heading_tolerance: 60 });
   const legal = new Map(); // 路線形狀 → 路線
   let exclude = [];
-  const fixed = vias.map((v) => ({ lat: v.lat, lon: v.lng, type: 'through', radius: 100 }));
+  const fixed = thin(vias, MAX_VIAS).map((v) => ({ lat: v.lat, lon: v.lng, type: 'through', radius: 100 }));
   let keep = fixed;
   for (let round = 0; round < rounds; round++) {
     const data = await call('route', {
