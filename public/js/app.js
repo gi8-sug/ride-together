@@ -751,7 +751,10 @@ new ResizeObserver(() => fitFeed(true)).observe($('feed'));
 function onChat(m) {
   appendMessage(m);
   if (m.id === myId) return;
-  if (settings.read) speak(`${m.name}說，${m.text}`, true);
+  if (settings.read) {
+    voice.chime();
+    speak(`${m.name}說，${m.text}`, true);
+  }
   if ($('chat').open) return;
   $('unread').textContent = ++unread;
   $('unread').hidden = false;

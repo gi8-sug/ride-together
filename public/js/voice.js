@@ -25,6 +25,24 @@ export class Voice extends EventTarget {
     if (this.ctx && this.ctx.state !== 'running') await this.ctx.resume().catch(() => {});
   }
 
+  /** 收到訊息的提示音；和對講走同一條路，不靠裝置的文字轉語音 */
+  chime() {
+    const { ctx } = this;
+    if (!ctx) return;
+    this.resume();
+    for (const [i, frequency] of [880, 1320].entries()) {
+      const at = ctx.currentTime + 0.02 + i * 0.14;
+      const tone = new OscillatorNode(ctx, { frequency });
+      const volume = new GainNode(ctx, { gain: 0 });
+      volume.gain.setValueAtTime(0, at);
+      volume.gain.linearRampToValueAtTime(0.35, at + 0.01);
+      volume.gain.exponentialRampToValueAtTime(0.001, at + 0.3);
+      tone.connect(volume).connect(this.out);
+      tone.start(at);
+      tone.stop(at + 0.32);
+    }
+  }
+
   async startMic() {
     await this.unlock();
     this.stream = await navigator.mediaDevices.getUserMedia({

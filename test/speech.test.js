@@ -56,3 +56,13 @@ test('語音：訊息太多只留最近幾則；挑台灣中文', () => {
   assert.equal(pickVoice([{ lang: 'zh-CN' }, { lang: 'zh_TW' }, { lang: 'en-US' }]).lang, 'zh_TW');
   assert.equal(pickVoice([{ lang: 'en-US' }]), null);
 });
+
+test('語音：一開始就唸完＝其實沒出聲，要通知', () => {
+  const synth = fakeSynth();
+  const sp = new Speaker(synth, Utterance);
+  const status = [];
+  sp.addEventListener('status', (e) => status.push(e.detail));
+  sp.say('有聽到這句話嗎');
+  synth.finish();
+  assert.deepEqual(status, ['speaking', 'silent']);
+});

@@ -70,11 +70,16 @@ export class Speaker extends EventTarget {
     u.onstart = () => {
       if (this.#current !== item) return;
       this.#report('speaking');
+      item.startedAt = Date.now();
       clearTimeout(this.#timer);
       // 有些瀏覽器唸完不會通知
       this.#timer = setTimeout(() => this.#restart(), 8000 + item.text.length * 500);
     };
-    u.onend = () => this.#done(item);
+    u.onend = () => {
+      // 沒有中文語音的裝置會「一開始就唸完」，其實沒出聲
+      if (this.#current === item && item.text.length > 3 && Date.now() - item.startedAt < 150) this.#report('silent');
+      this.#done(item);
+    };
     u.onerror = (e) => {
       if (this.#current !== item) return;
       this.#report(e.error === 'not-allowed' ? 'blocked' : voices.length && !voice ? 'no-voice' : 'failed');
