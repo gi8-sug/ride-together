@@ -9,7 +9,7 @@ import { findChoices, findVias, googleLink, openGoogleLink, ownVias } from './vi
 
 const $ = (id) => document.getElementById(id);
 const STALE_MS = 30_000;
-const QUICK = ['等我一下', '我要加油', '停車休息', '前面有狀況，小心', '跟上了', '我到了', '你們在哪？'];
+const QUICK = ['雞巴勒慢一點', '等我一下', '我要加油', '停車休息', '前面有狀況，小心', '跟上了', '我到了', '你們在哪？'];
 const ERRORS = {
   room_not_found: '找不到這個車隊。確認一下代碼，或請朋友重新傳邀請連結。',
   room_full: '這個車隊已經滿 20 人了。',
@@ -169,6 +169,7 @@ async function onWelcome(msg) {
   if (!map) await initMap();
   msg.members.forEach(upsertMember);
   $('messages').replaceChildren();
+  $('feed').replaceChildren();
   msg.chat.forEach(appendMessage);
   if (first) {
     startGps();
@@ -720,7 +721,25 @@ function appendMessage(m) {
   li.append(who, m.text);
   $('messages').append(li);
   $('messages').scrollTop = $('messages').scrollHeight;
+
+  const feed = $('feed');
+  // 正在往上翻舊訊息時，不要把畫面拉回最新
+  const atEnd = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 40;
+  const line = document.createElement('li');
+  const name = document.createElement('b');
+  if (slot !== undefined) line.style.setProperty('--c', colorOf(slot));
+  name.textContent = m.id === myId ? '我：' : `${m.name}：`;
+  line.append(name, m.text);
+  feed.append(line);
+  fitFeed(atEnd);
 }
+function fitFeed(toEnd) {
+  const feed = $('feed');
+  feed.classList.toggle('is-full', feed.scrollHeight > feed.clientHeight + 1);
+  if (toEnd) feed.scrollTop = feed.scrollHeight;
+}
+// 手機轉向、選完路線後重新出現時，回到最新一則
+new ResizeObserver(() => fitFeed(true)).observe($('feed'));
 function onChat(m) {
   appendMessage(m);
   if (m.id === myId) return;
@@ -728,12 +747,11 @@ function onChat(m) {
   if ($('chat').open) return;
   $('unread').textContent = ++unread;
   $('unread').hidden = false;
-  toast(`${m.name}：${m.text}`, 7000);
 }
 function sendChat(text) {
   if (!text.trim()) return;
   const sent = net.send({ t: 'chat', text }, true);
-  toast(sent ? `已傳送：${text}` : '現在沒有訊號，連上後會自動送出', sent ? 2500 : 5000);
+  if (!sent) toast('現在沒有訊號，連上後會自動送出');
 }
 for (const text of QUICK) {
   const b = document.createElement('button');
