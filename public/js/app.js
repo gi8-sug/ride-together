@@ -2,6 +2,7 @@ import { angleDiff, bearing, distance, formatAge, formatDistance } from './geo.j
 import { CAMERA_LABELS, Radar } from './radar.js';
 import { RideMap, colorOf, initialOf } from './map.js';
 import { Net } from './net.js';
+import { Speaker } from './speech.js';
 import { Voice } from './voice.js';
 import { Navigator, dropDetours, formatDuration, planRoutes, viasAhead } from './nav.js';
 import { searchPlaces } from './places.js';
@@ -54,17 +55,24 @@ const camerasLoaded = fetch('/api/cameras')
   .finally(() => ($('data-info').textContent = cameraInfo));
 
 // ── 說話 ──────────────────────────────────────────
-let readingChat = false;
-/** 測速和導航優先：會打斷正在唸的朋友訊息，但彼此不會互相打斷 */
-function speak(text, isChat = false) {
-  if (!('speechSynthesis' in window)) return;
-  if (!isChat && readingChat) speechSynthesis.cancel();
-  readingChat = isChat;
-  const u = new SpeechSynthesisUtterance(text);
-  u.lang = 'zh-TW';
-  u.rate = 1.1;
-  speechSynthesis.speak(u);
-}
+const speaker = new Speaker();
+const speak = (text, isChat) => speaker.say(text, isChat);
+const SPEECH_HELP = {
+  speaking: '正在唸。沒聽到的話，把手機的「媒體音量」調大（不是鈴聲音量），並看看藍牙是不是連到別的裝置。',
+  blocked: '瀏覽器擋住了聲音。點一下畫面再試一次。',
+  'no-voice': '這台裝置沒有中文語音。Android 請到手機設定搜尋「文字轉語音」，下載中文；電腦可以改用 Chrome 或 Edge。',
+  unsupported: '這個瀏覽器不能唸出文字，請改用 Chrome 或 Safari 打開。',
+};
+SPEECH_HELP.silent = SPEECH_HELP.failed = '這台裝置沒有唸出來。先把瀏覽器整個關掉重開；還是不行，請到手機設定搜尋「文字轉語音」，確認有中文語音。';
+let speechWarned = false;
+speaker.addEventListener('status', ({ detail }) => {
+  $('speech-status').textContent = SPEECH_HELP[detail];
+  if (detail === 'speaking') speechWarned = false;
+  else if (!speechWarned && myId !== null) {
+    speechWarned = true;
+    toast('這台裝置唸不出聲音。到右上角設定按「試聽」看怎麼處理。', 9000);
+  }
+});
 
 let toastTimer;
 function toast(text, ms = 5000) {
@@ -102,7 +110,7 @@ $('join-form').onsubmit = (e) => {
   homeError('');
   // 這次點擊同時解鎖聲音，之後才能自動播放
   voice.unlock().catch(() => {});
-  if ('speechSynthesis' in window) speechSynthesis.speak(new SpeechSynthesisUtterance(''));
+  if (settings.voice || settings.read) speak('語音已開啟'); // 要真的唸一句，手機才會准許之後自動唸
   connect({ mode: action === 'create' ? 'create' : 'join', code, key, name });
 };
 
@@ -832,6 +840,10 @@ function options(node, values, prop, label) {
   draw();
 }
 options($('tolerance-options'), [0, 5, 10], 'tolerance', (v) => (v ? `+${v}` : '一超過就警告'));
+$('speech-test').onclick = () => {
+  $('speech-status').textContent = '準備中…';
+  speak('有聽到這句話，就代表語音正常');
+};
 for (const [id, prop] of [['set-voice', 'voice'], ['set-read', 'read']]) {
   $(id).checked = settings[prop];
   $(id).onchange = () => {
