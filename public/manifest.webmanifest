@@ -6,6 +6,7 @@
   "id": "/",
   "start_url": "/",
   "display": "standalone",
+  "orientation": "portrait",
   "background_color": "#00583f",
   "theme_color": "#00583f",
   "icons": [
