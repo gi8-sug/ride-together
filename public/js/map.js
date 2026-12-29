@@ -37,8 +37,7 @@ function loadGoogle(key) {
 
 const NAV_ZOOM = 17;
 const RETURN_MS = 8_000; // 導航中滑開地圖，多久沒碰就回來
-const MOVING = 8; // 低於這個時速，GPS 方向不準，也讓人停紅燈時慢慢看地圖
-const AHEAD = 0.62; // 前方朝上時，自己在畫面偏下的位置，看得到比較遠的前方
+const MOVING = 8; // 低於這個時速當作停著，讓人停紅燈時慢慢看地圖
 
 export class RideMap extends EventTarget {
   /** topInset：上方被面板蓋住的高度，「看全部人」時要避開 */
@@ -57,13 +56,8 @@ export class RideMap extends EventTarget {
     this.wantZoom = 16; // 第一次定位時拉近
     this.follow = 'me'; // me 跟著我｜all 看全部人｜free 自己滑
     this.nav = false; // 導航中
-    this.turned = false; // 前方朝上
-    this.turn = 0; // 累加的角度，跨過正北時才不會反轉一圈
     this.touchedAt = 0;
-    this.node = node;
-    this.box = node.parentElement;
-    this.box.append(this.map.attributionControl.getContainer()); // 版權標示不能跟著轉
-    this.#watchTouch();
+    this.#watchTouch(node);
     // 使用者自己拖或縮放地圖時就停止跟隨，不要把畫面搶回來
     const free = () => this.setFollow('free');
     this.map.on('dragstart dblclick', free);
@@ -72,34 +66,20 @@ export class RideMap extends EventTarget {
     this.map.on('moveend', () => this.#drawCameras());
     this.routeLayer = L.layerGroup().addTo(this.map);
     // 手機長按、電腦按右鍵：選地圖上的點
-    this.map.on('contextmenu', ({ latlng }) => !this.turned && this.dispatchEvent(new CustomEvent('pick', { detail: latlng })));
-    new ResizeObserver(() => this.#layout()).observe(this.box);
+    this.map.on('contextmenu', ({ latlng }) => this.dispatchEvent(new CustomEvent('pick', { detail: latlng })));
+    new ResizeObserver(() => this.map.invalidateSize()).observe(node);
   }
 
-  /** 前方朝上時 Leaflet 的拖曳方向會錯，改成自己處理：一滑就變回一般地圖 */
-  #watchTouch() {
-    const down = new Map();
-    const { box } = this;
+  /** 記下最後一次碰地圖的時間；手指還按著也算 */
+  #watchTouch(node) {
+    const down = new Set();
     const touched = () => (this.touchedAt = Date.now());
-    box.addEventListener('wheel', touched, { capture: true, passive: true });
-    box.addEventListener('pointerdown', (e) => {
+    node.addEventListener('wheel', touched, { capture: true, passive: true });
+    node.addEventListener('pointerdown', (e) => {
+      down.add(e.pointerId);
       touched();
-      down.set(e.pointerId, { x: e.clientX, y: e.clientY, pan: false });
-      if (this.turned && down.size > 1) this.setFollow('free');
     }, true);
-    addEventListener('pointermove', (e) => {
-      const p = down.get(e.pointerId);
-      if (!p) return;
-      touched();
-      const [dx, dy] = [e.clientX - p.x, e.clientY - p.y];
-      if (this.turned && Math.hypot(dx, dy) > 12) {
-        this.setFollow('free');
-        p.pan = true; // 這一次滑動 Leaflet 沒接到，幫它移到手指放開為止
-      }
-      if (!p.pan) return;
-      this.map.panBy([-dx, -dy], { animate: false });
-      Object.assign(p, { x: e.clientX, y: e.clientY });
-    });
+    addEventListener('pointermove', (e) => down.has(e.pointerId) && touched());
     const up = (e) => down.delete(e.pointerId) && touched();
     addEventListener('pointerup', up);
     addEventListener('pointercancel', up);
@@ -108,33 +88,6 @@ export class RideMap extends EventTarget {
   setNav(on) {
     this.nav = on;
     this.touchedAt = 0;
-    this.#layout();
-  }
-
-  /** 決定地圖要不要轉。轉的時候把地圖放大成正方形，四個角才不會露白 */
-  #layout() {
-    const turned = this.nav && this.follow === 'me' && !!this.me && !this.google;
-    const { map, node, box } = this;
-    map.stop(); // 還在滑動時改大小，位置會跳掉
-    if (turned !== this.turned) {
-      this.turned = turned;
-      node.classList.toggle('is-turned', turned);
-      for (const h of [map.dragging, map.touchZoom, map.doubleClickZoom]) turned ? h.disable() : h.enable();
-      map.closePopup();
-    }
-    if (turned) {
-      const [w, h] = [box.clientWidth, box.clientHeight];
-      const size = 2 * Math.ceil(Math.hypot(w / 2, h * AHEAD));
-      Object.assign(node.style, {
-        width: `${size}px`, height: `${size}px`, left: `${(w - size) / 2}px`, top: `${h * AHEAD - size / 2}px`,
-      });
-    } else Object.assign(node.style, { width: '', height: '', left: '', top: '' });
-    map.invalidateSize({ animate: false });
-  }
-
-  #face(hdg) {
-    this.turn += ((hdg - this.turn) % 360 + 540) % 360 - 180;
-    this.node.style.setProperty('--turn', `${this.turn}deg`);
   }
 
   async useGoogle(key) {
@@ -143,14 +96,10 @@ export class RideMap extends EventTarget {
     google.addGoogleLayer('TrafficLayer');
     this.map.removeLayer(this.osm);
     google.addTo(this.map);
-    this.google = true; // Google 的標誌不能轉，維持北邊朝上
-    this.#layout();
     // 金鑰無效或額度用完時，退回免費地圖
     window.addEventListener('gmaps-auth-failed', () => {
       this.map.removeLayer(google);
       this.osm.addTo(this.map);
-      this.google = false;
-      this.#layout();
     }, { once: true });
   }
 
@@ -161,7 +110,6 @@ export class RideMap extends EventTarget {
     if (!again) this.dispatchEvent(new Event('follow'));
     // 第一次按：回到自己，保留目前的縮放；再按一次：拉近到街道大小
     if (mode === 'me' && (again || this.map.getZoom() < 12)) this.wantZoom = this.nav ? NAV_ZOOM : 16;
-    if (!again) this.#layout();
     this.#refocus();
   }
 
@@ -209,13 +157,9 @@ export class RideMap extends EventTarget {
     arrow.style.transform = `rotate(${loc.hdg ?? 0}deg)`;
     dot.textContent = me ? '我' : initialOf(name); // 全名會擋住地圖，點一下才看
     if (me) {
-      const first = !this.me;
       this.me = marker.getLatLng();
-      const moving = loc.spd >= MOVING;
-      if (moving && loc.hdg !== null) this.#face(loc.hdg);
-      if (first) this.#layout();
       // 騎車時不小心碰到地圖，不能就此不跟；停著看地圖則不打擾
-      if (this.nav && this.follow !== 'me' && moving && Date.now() - this.touchedAt > RETURN_MS) {
+      if (this.nav && this.follow !== 'me' && loc.spd >= MOVING && Date.now() - this.touchedAt > RETURN_MS) {
         if (this.map.getZoom() < 15) this.wantZoom = NAV_ZOOM;
         this.setFollow('me');
       }
@@ -245,10 +189,8 @@ export class RideMap extends EventTarget {
         .on('click', () => this.dispatchEvent(new CustomEvent('route', { detail: i }))));
     }
     if (dest) {
-      const pin = el('div', 'pin-turn');
-      pin.append(el('div', 'pin'));
       L.marker([dest.lat, dest.lng], {
-        icon: L.divIcon({ html: pin, className: '', iconSize: [34, 34], iconAnchor: [17, 40] }),
+        icon: L.divIcon({ html: el('div', 'pin'), className: '', iconSize: [34, 34], iconAnchor: [17, 40] }),
         interactive: false, keyboard: false,
       }).addTo(this.routeLayer);
     }
