@@ -75,7 +75,12 @@ input::placeholder { color: var(--muted); opacity: .85; letter-spacing: 0; }
 
 /* 騎車畫面 */
 #ride { position: fixed; inset: 0; display: flex; flex-direction: column; }
-#map { flex: 1; min-height: 0; background: var(--ground); z-index: 0; }
+#map-box { flex: 1; min-width: 0; min-height: 0; position: relative; overflow: hidden; z-index: 0; background: var(--ground); touch-action: none; }
+#map { position: absolute; inset: 0; background: var(--ground); }
+/* 導航時前方朝上：整張地圖轉，上面的字和標誌再轉回來 */
+#map.is-turned { inset: auto; transform: rotate(calc(-1 * var(--turn))); transition: transform .6s linear; will-change: transform; }
+#map.is-turned :is(.rider-dot, .cam, .pin-turn) { transform: rotate(var(--turn)); transition: transform .6s linear; }
+.pin-turn { transform-origin: 17px 40px; }
 #top { position: absolute; inset: 0 0 auto; z-index: 2; padding: calc(10px + env(safe-area-inset-top)) 10px 0; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
 #top > * { pointer-events: auto; }
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -166,7 +171,8 @@ input::placeholder { color: var(--muted); opacity: .85; letter-spacing: 0; }
 .cam-other { border-color: #14211c; font-family: system-ui, sans-serif; font-size: 12px; }
 .leaflet-popup-content { font-size: 15px; }
 .leaflet-container { font: inherit; }
-.leaflet-container .leaflet-control-attribution { font-size: 11px; }
+#map-box > .leaflet-control-attribution { position: absolute; right: 0; bottom: 0; z-index: 1; margin: 0; padding: 0 5px; background: #fffc; color: #333; font-size: 11px; line-height: 1.4; }
+#map-box > .leaflet-control-attribution a { color: #0078a8; text-decoration: none; }
 
 /* 導航 */
 #guide { display: flex; align-items: center; gap: 14px; background: #0b57a8; color: #fff; border: 3px solid #fff; border-radius: 14px; padding: 9px 10px 9px 14px; box-shadow: 0 2px 10px #0005; }

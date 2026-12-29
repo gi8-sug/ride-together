@@ -570,6 +570,7 @@ $('plan-start').onclick = () => {
 function startTrip(dest, route, pace) {
   trip = { dest, nav: new Navigator(route, pace), replanAt: 0 };
   map.showRoutes([route], 0, dest);
+  map.setNav(true);
   $('nav-btn').classList.add('is-on');
   if (myFix) guide(myFix);
 }
@@ -579,6 +580,7 @@ function endTrip() {
   $('guide').hidden = true;
   $('nav-btn').classList.remove('is-on');
   map?.showRoutes([], 0);
+  map?.setNav(false);
 }
 $('guide-stop').onclick = endTrip;
 
