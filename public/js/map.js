@@ -109,7 +109,7 @@ export class RideMap extends EventTarget {
     let marker = this.riders.get(id);
     if (!marker) {
       const root = el('div', 'rider');
-      root.append(el('i', 'rider-arrow'), el('b', 'rider-dot'), el('span', 'rider-name'));
+      root.append(el('i', 'rider-arrow'), el('b', 'rider-dot'));
       marker = L.marker([loc.lat, loc.lng], {
         icon: L.divIcon({ html: root, className: 'rider-icon', iconSize: [44, 44] }),
         zIndexOffset: me ? 1000 : 500,
@@ -120,15 +120,14 @@ export class RideMap extends EventTarget {
       this.riders.set(id, marker);
     }
     marker.setLatLng([loc.lat, loc.lng]);
-    const [arrow, dot, label] = marker.root.children;
+    const [arrow, dot] = marker.root.children;
     marker.root.style.setProperty('--c', colorOf(slot));
     marker.root.classList.toggle('is-me', !!me);
     marker.root.classList.toggle('is-stale', !!stale);
     marker.root.classList.toggle('is-talking', !!talking);
     arrow.hidden = loc.hdg === null;
     arrow.style.transform = `rotate(${loc.hdg ?? 0}deg)`;
-    dot.textContent = initialOf(name);
-    label.textContent = me ? '我' : name;
+    dot.textContent = me ? '我' : initialOf(name); // 全名會擋住地圖，點一下才看
     if (me) this.me = marker.getLatLng();
     if (this.follow === 'all' || (this.follow === 'me' && me)) this.#refocus();
   }

@@ -17,6 +17,7 @@ const ERRORS = {
   room_not_found: '找不到這個車隊。確認一下代碼，或請朋友重新傳邀請連結。',
   room_full: '這個車隊已經滿 20 人了。',
   name_required: '先填上你的名字。',
+  name_taken: '這個名字已經在車隊裡了。如果是你自己，先關掉另一個開著的一起騎，等半分鐘再加入；不是的話，換個名字。',
 };
 
 // ── 記在手機裡的設定 ──────────────────────────────
@@ -98,6 +99,11 @@ $('not-invited').onclick = () => setInvited(false);
 const outside = inApp(navigator.userAgent, location.href);
 if (outside) {
   $('in-app').hidden = false;
+  $('join-form').hidden = true; // 在這裡加入、之後又用瀏覽器加入，會變成兩個人
+  $('in-app-stay').onclick = () => {
+    $('join-form').hidden = false;
+    $('in-app-stay').hidden = true;
+  };
   $('in-app-text').textContent = `你現在用的是 ${outside.app} 內建的瀏覽器，語音、麥克風或定位可能不能用。`
     + (outside.href ? '沒有反應的話，點右上角的選單，選「在瀏覽器中開啟」。' : '點右上角的選單，選「在瀏覽器中開啟」；或複製網址，貼到 Safari。');
   $('in-app-open').hidden = !outside.href;
@@ -297,21 +303,20 @@ function render() {
     if (!chip) {
       const li = document.createElement('li');
       const btn = document.createElement('button');
-      const [i, box, b, small] = ['i', 'span', 'b', 'small'].map((t) => document.createElement(t));
+      const [i, small] = ['i', 'small'].map((t) => document.createElement(t));
       btn.className = 'chip';
-      btn.append(i, box);
-      box.append(b, small);
+      btn.append(i, small);
       btn.onclick = () => openRider(m.id);
       li.append(btn);
       $('riders').append(li);
-      chips.set(m.id, (chip = { li, btn, i, b, small }));
+      chips.set(m.id, (chip = { li, btn, i, small }));
     }
     chip.btn.style.setProperty('--c', colorOf(m.slot));
     chip.btn.classList.toggle('is-stale', !!isStale(m));
     chip.btn.classList.toggle('is-talking', isTalking(m));
     chip.i.textContent = initialOf(m.name);
-    chip.b.textContent = m.name;
     chip.small.textContent = statusText(m);
+    chip.btn.setAttribute('aria-label', `${m.name}，${chip.small.textContent}`);
   }
   if ($('rider').open) fillRider();
 }

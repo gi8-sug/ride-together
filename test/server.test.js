@@ -125,7 +125,7 @@ test('人數上限、重開後重建、過期清除', () => {
   let t = 0;
   const s = new RoomStore(() => t);
   const { room, member } = s.join({ mode: 'create', key: KEY(0), name: 'a' });
-  for (let i = 1; i < 20; i++) assert.ok(!s.join({ mode: 'join', code: room.code, key: KEY(i), name: 'n' }).error);
+  for (let i = 1; i < 20; i++) assert.ok(!s.join({ mode: 'join', code: room.code, key: KEY(i), name: `n${i}` }).error);
   assert.equal(s.join({ mode: 'join', code: room.code, key: KEY(99), name: 'n' }).error, 'room_full');
   assert.equal(new Set([...room.members.values()].map((m) => m.slot)).size, 20);
 
@@ -158,4 +158,26 @@ test('Google 短網址：只查 maps.app.goo.gl，其他一律拒絕', async () 
     const res = await fetch(`http://localhost:${srv.port}/api/link?u=${encodeURIComponent(u)}`);
     assert.equal(res.status, 400, u);
   }
+});
+
+test('同名只留一個：舊的斷線就取代，還在線上就擋下，本人重連不受影響', async () => {
+  const boss = await joined({ mode: 'create', key: KEY('boss'), name: '隊長' });
+  const code = boss.welcome.room;
+  const ig = await joined({ mode: 'join', code, key: KEY('ig'), name: 'Rice' });
+  const chrome = await client();
+  chrome.send({ t: 'join', mode: 'join', code, key: KEY('chrome'), name: ' rice' });
+  assert.equal((await chrome.next(is('error'))).error, 'name_taken');
+
+  ig.ws.close();
+  await boss.next((m) => m.t === 'member' && !m.member.online);
+  chrome.send({ t: 'join', mode: 'join', code, key: KEY('chrome'), name: 'rice' });
+  assert.equal((await chrome.next(is('welcome'))).members.length, 2);
+  assert.equal((await boss.next(is('left'))).id, ig.welcome.you);
+
+  // 舊的瀏覽器又被叫醒：不能再變回兩個人
+  const back = await client();
+  back.send({ t: 'join', mode: 'rejoin', code, key: KEY('ig'), name: 'Rice' });
+  assert.equal((await back.next(is('error'))).error, 'name_taken');
+  const again = await joined({ mode: 'rejoin', code, key: KEY('chrome'), name: 'rice' });
+  assert.equal(again.welcome.members.length, 2);
 });

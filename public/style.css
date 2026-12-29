@@ -70,6 +70,8 @@ input::placeholder { color: var(--muted); opacity: .85; letter-spacing: 0; }
 #in-app:not([hidden]) { display: flex; flex-direction: column; gap: 10px; background: var(--amber); color: #221a00; border-radius: 12px; padding: 14px 16px; }
 #in-app b { font-size: 19px; }
 #in-app p { margin: 0; }
+#in-app-copy { background: #fff; color: #221a00; }
+#in-app-stay { color: #221a00; }
 
 /* 騎車畫面 */
 #ride { position: fixed; inset: 0; display: flex; flex-direction: column; }
@@ -95,11 +97,11 @@ input::placeholder { color: var(--muted); opacity: .85; letter-spacing: 0; }
 
 #riders { list-style: none; margin: 0 -10px; padding: 0 10px 6px; display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; }
 #riders::-webkit-scrollbar { display: none; }
-.chip { display: flex; align-items: center; gap: 9px; flex: none; min-height: 50px; border: 0; border-radius: 10px; padding: 5px 13px 5px 7px; background: var(--paper); color: var(--ink); box-shadow: 0 1px 5px #0004; text-align: left; line-height: 1.2; }
-.chip i { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--c); color: #fff; font-style: normal; font-weight: 700; }
-.chip b { display: block; font-size: 16px; }
+.chip { display: flex; align-items: center; gap: 7px; min-height: 48px; border: 0; border-radius: 10px; padding: 4px 11px 4px 6px; white-space: nowrap; background: var(--paper); color: var(--ink); box-shadow: 0 1px 5px #0004; text-align: left; line-height: 1.2; }
+.chip i { flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--c); color: #fff; font-style: normal; font-weight: 700; }
+#riders li { flex: none; }
 .chip small { font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.chip.is-stale i { background: #7b8781; }
+.chip.is-stale i { background: #6d7973; border: 3px solid var(--c); }
 .chip.is-talking i, .rider.is-talking .rider-dot { box-shadow: 0 0 0 4px var(--amber); }
 
 /* 左下角：訊息像直播聊天室一樣一直留著；空白處仍可以滑地圖 */
@@ -157,9 +159,8 @@ input::placeholder { color: var(--muted); opacity: .85; letter-spacing: 0; }
 .rider-dot { position: absolute; inset: 5px; border-radius: 50%; background: var(--c); color: #fff; border: 3px solid #fff; display: grid; place-items: center; font: 700 15px/1 system-ui, sans-serif; box-shadow: 0 1px 5px #0007; }
 .rider-arrow { position: absolute; inset: -5px; }
 .rider-arrow::before { content: ''; position: absolute; left: 50%; top: -1px; margin-left: -8px; border: 8px solid transparent; border-top: 0; border-bottom: 11px solid var(--c); filter: drop-shadow(0 0 1px #fff); }
-.rider-name { position: absolute; top: 100%; left: 50%; transform: translate(-50%, 1px); white-space: nowrap; background: var(--c); color: #fff; font: 600 13px/1 system-ui, sans-serif; padding: 4px 7px; border-radius: 5px; }
 .rider.is-stale { --c: #7b8781 !important; opacity: .85; }
-.rider.is-stale .rider-dot, .rider.is-stale .rider-name { background: #6d7973; }
+.rider.is-stale .rider-dot { background: #6d7973; }
 @media (prefers-reduced-motion: no-preference) { .rider-icon { transition: transform .9s linear; } .leaflet-zoom-anim .rider-icon { transition: none; } }
 .cam { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: #fff; color: #111; border: 3px solid var(--red); font: 700 13px/1 var(--figure); }
 .cam-other { border-color: #14211c; font-family: system-ui, sans-serif; font-size: 12px; }

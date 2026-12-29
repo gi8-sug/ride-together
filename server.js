@@ -160,6 +160,7 @@ export async function startServer({ port = 0, googleMapsKey = '', autoUpdate = f
           return;
         }
         ({ room, member } = r);
+        for (const m of r.removed) broadcast(room, { t: 'left', id: m.id });
         const old = member.conn;
         member.conn = ws;
         if (old && old !== ws) old.close(4001, 'replaced');
