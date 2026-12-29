@@ -178,6 +178,10 @@ export async function startServer({ port = 0, googleMapsKey = '', autoUpdate = f
         if (!loc) return;
         member.loc = { ...loc, ts: Date.now() };
         broadcast(room, { t: 'loc', id: member.id, ...loc }, member.id);
+      } else if (msg.t === 'away') {
+        // 關螢幕或切到別的 App：手機會停掉定位，讓朋友知道不是沒訊號
+        member.away = msg.on === true;
+        broadcast(room, { t: 'member', member: publicMember(member) }, member.id);
       } else if (msg.t === 'chat') {
         const m = store.addChat(room, member, msg.text);
         if (m) broadcast(room, { t: 'chat', msg: m });

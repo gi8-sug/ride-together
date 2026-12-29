@@ -206,10 +206,13 @@ async function onWelcome(msg) {
     if (msg.members.length === 1) toast('點左上角的代碼，把邀請連結傳給朋友', 8000);
   }
   if (myFix) sendFix();
+  if (document.hidden) net.send({ t: 'away', on: true });
   render();
 }
 
 function showHome() {
+  closeDark();
+  hiddenAt = 0;
   endTrip();
   closePlan();
   stopGps();
@@ -277,7 +280,7 @@ function drawRider(m) {
 
 function statusText(m) {
   if (!m.loc) return m.online ? '等待定位' : '已離線';
-  if (isStale(m)) return formatAge(Date.now() - m.locAt);
+  if (isStale(m)) return (m.away ? '💤 ' : '') + formatAge(Date.now() - m.locAt);
   if (!myFix) return `${Math.round(m.loc.spd ?? 0)} km/h`;
   const d = distance(myFix.lat, myFix.lng, m.loc.lat, m.loc.lng);
   let side = '';
@@ -361,6 +364,10 @@ function fillRider() {
       return div;
     }),
   );
+  $('rider-note').hidden = !(m.loc && isStale(m));
+  $('rider-note').textContent = m.away
+    ? '他關了螢幕，或切到別的 App，手機就停止定位。請他回到一起騎的畫面。'
+    : '收不到他的位置，可能沒有訊號，或關掉了一起騎。';
   $('rider-focus').hidden = $('rider-route').hidden = !m.loc;
 }
 $('rider-focus').onclick = () => {
@@ -876,14 +883,51 @@ document.querySelectorAll('dialog').forEach((d) => {
 let wakeLock = null;
 async function keepAwake() {
   try {
+    if (wakeLock && !wakeLock.released) return;
     wakeLock = await navigator.wakeLock?.request('screen');
     if (!wakeLock) throw new Error('unsupported');
   } catch {
+    wakeLock = null;
     toast('這支手機不能自動保持螢幕亮著，請到設定把「自動鎖定」調長一點。', 8000);
   }
 }
+// ── 黑畫面模式：螢幕全黑但沒有鎖定，定位和語音才不會停 ──
+const HOLD_MS = 1500;
+let holdTimer;
+function closeDark() {
+  clearTimeout(holdTimer);
+  $('dark').hidden = true;
+  $('dark').classList.remove('is-held');
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+$('dark-btn').onclick = async () => {
+  $('settings').close();
+  if (!wakeLock || wakeLock.released) await keepAwake();
+  if (!wakeLock || wakeLock.released) return; // 保持不了螢幕，黑畫面反而會讓人以為還在定位
+  $('dark').hidden = false;
+  document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {});
+};
+// 要按住才解除，放口袋時才不會誤觸
+$('dark').onpointerdown = () => {
+  clearTimeout(holdTimer);
+  $('dark').classList.add('is-held');
+  holdTimer = setTimeout(closeDark, HOLD_MS);
+};
+$('dark').onpointerup = $('dark').onpointercancel = $('dark').onpointerleave = () => {
+  clearTimeout(holdTimer);
+  $('dark').classList.remove('is-held');
+};
+$('dark').oncontextmenu = (e) => e.preventDefault();
+
+let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden || myId === null) return;
+  if (myId === null) return;
+  net.send({ t: 'away', on: document.hidden });
+  if (document.hidden) return void (hiddenAt = Date.now());
+  const mins = Math.floor((Date.now() - hiddenAt) / 60_000);
+  if (hiddenAt && mins >= 1) {
+    toast(`剛剛離開畫面 ${mins} 分鐘，這段時間朋友看不到你在哪，測速也沒有提醒。要收手機，請到右上角設定按「黑畫面模式」。`, 12_000);
+  }
   keepAwake();
   voice.resume();
   net.wake();

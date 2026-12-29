@@ -181,3 +181,17 @@ test('同名只留一個：舊的斷線就取代，還在線上就擋下，本�
   const again = await joined({ mode: 'rejoin', code, key: KEY('chrome'), name: 'rice' });
   assert.equal(again.welcome.members.length, 2);
 });
+
+test('關螢幕或切走：朋友看得到，斷線後還記得，回來就取消', async () => {
+  const a = await joined({ mode: 'create', key: KEY('aw1'), name: '甲' });
+  const code = a.welcome.room;
+  const b = await joined({ mode: 'join', code, key: KEY('aw2'), name: '乙' });
+  await a.next(is('member'));
+  b.send({ t: 'away', on: true });
+  assert.equal((await a.next(is('member'))).member.away, true);
+  b.ws.close();
+  const off = (await a.next(is('member'))).member;
+  assert.deepEqual([off.online, off.away], [false, true]);
+  await joined({ mode: 'rejoin', code, key: KEY('aw2'), name: '乙' });
+  assert.equal((await a.next(is('member'))).member.away, false);
+});

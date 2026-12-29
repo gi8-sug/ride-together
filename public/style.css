@@ -235,3 +235,7 @@ legend { font-weight: 700; padding: 0 0 8px; }
 #rider-info { margin: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 #rider-info dt { font-size: 14px; color: var(--muted); }
 #rider-info dd { margin: 0; font: 700 28px/1.2 var(--figure), system-ui; }
+
+/* 黑畫面模式：字很暗，省電也不刺眼 */
+#dark { position: fixed; inset: 0; z-index: 50; background: #000; color: #4a4a4a; display: grid; place-items: center; text-align: center; font-size: 18px; line-height: 1.8; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#dark.is-held { color: #bbb; }

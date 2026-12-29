@@ -149,12 +149,17 @@
 <dialog id="rider">
   <div class="sheet-head"><h2 id="rider-name"></h2><button class="icon-btn" data-close aria-label="關閉"><svg><use href="#i-close"/></svg></button></div>
   <dl id="rider-info"></dl>
+  <p class="fine" id="rider-note" hidden></p>
   <button class="btn primary" id="rider-focus">在地圖上看</button>
   <button class="btn" id="rider-route">導航過去</button>
 </dialog>
 
+<div id="dark" hidden><p>定位和語音還在繼續<br>按住畫面 2 秒回到地圖</p></div>
+
 <dialog id="settings">
   <div class="sheet-head"><h2>設定</h2><button class="icon-btn" data-close aria-label="關閉"><svg><use href="#i-close"/></svg></button></div>
+  <button class="btn primary" id="dark-btn">黑畫面模式（要收手機時按）</button>
+  <p class="fine">按電源鍵關螢幕或切到別的 App，手機會停掉定位。用黑畫面模式，位置、測速和語音都會繼續。</p>
   <label class="switch"><input type="checkbox" id="set-voice"> 語音播報測速、超速與導航</label>
   <label class="switch"><input type="checkbox" id="set-read"> 唸出朋友傳來的訊息</label>
   <button class="btn" id="speech-test">試聽</button>
